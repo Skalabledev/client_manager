@@ -268,11 +268,12 @@ it, so a list route called without it will include archived clients.
 
 ## Deliberate gaps
 
-- **No authentication.** Every API route is open and the dashboard is a thin
-  client over it. In production the only gate is HTTP basic auth in nginx
-  (see [DEPLOYMENT.md](DEPLOYMENT.md) section 3) — an interim measure, not a
-  substitute for the `auth {}` routes Trust can generate. Locally, do not
-  expose the API beyond localhost.
+- **The API itself is unauthenticated.** Every Trust route is open; the gate
+  is in the dashboard (`web/src/proxy.ts`, a signed session cookie) and it
+  covers `/api/*` because that prefix is a Next rewrite. In production the API
+  binds to `127.0.0.1` and is only reachable through the dashboard. Locally,
+  do not expose it beyond localhost. It is still one shared password — see
+  [DEPLOYMENT.md](DEPLOYMENT.md) section 3.
 - **One email and one phone per contact.** The plan wanted lists; Trust has
   no array type. Additional addresses would need a `contact_channels` entity.
 - **No cascade.** Deleting a client's row does not touch its contacts,

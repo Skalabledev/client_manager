@@ -22,22 +22,23 @@ That layout deliberately mirrors `/srv/communication` on the same box.
 |---|---|
 | DNS | `clients.skalable.fr` → `51.68.220.148` |
 | TLS | Let's Encrypt, expires 8 Dec 2026, `certbot.timer` active |
-| nginx | site enabled, HTTP→HTTPS, HSTS, `noindex`, basic auth |
+| nginx | site enabled, HTTP→HTTPS, HSTS, `noindex` |
 | Postgres | 18.6, 8 databases seeded |
 | Services | `client-manager-api` :3010, `client-manager-web` :3011 |
 | Deploy workflow | green; push to `main` ships a release |
 
-**One thing left for you: set your basic-auth password.**
+**One thing left for you: set the dashboard password.**
 
 ```bash
 ssh ubuntu@51.68.220.148
-sudo htpasswd /etc/nginx/.htpasswd-client-manager hugo
+cd ~/client_manager && ./deploy/set-password.sh
 ```
 
-Provisioning wrote a random password that nobody knows — deliberately, so it
+The current password is a random string nobody knows — deliberately, so it
 never passed through a chat log or a shell history. The site is up and the
-gate is shut; that command is what opens it for you. No nginx reload needed,
-the file is read per request.
+gate is shut; that script is what opens it. It prompts rather than taking an
+argument, so the password stays out of shell history, and it restarts the
+dashboard for you.
 
 ### Certificate renewal
 
@@ -136,27 +137,44 @@ Using a different subdomain: `DOMAIN=crm.skalable.fr ./deploy/provision.sh`.
 
 Push to `main`, or run the **Deploy** workflow manually from the Actions tab.
 
-## 3. Access control — read this before going live
+## 3. Access control
 
-**The application has no authentication.** Every API route is open, and the
-dashboard is a thin client over it. The only thing between the internet and
-your entire client base — names, email addresses, phone numbers of real people
-— is the `auth_basic` block in `deploy/nginx.conf`.
+Authentication lives in the app: `web/src/proxy.ts` gates every route before
+it renders, against a signed session cookie. There is no nginx basic auth —
+the browser's native credential dialog was replaced by a real login page at
+`/login`.
 
-That is an interim gate, the same one the communication app used before its
-session-cookie auth landed. It is genuinely protective, but it is one shared
-password with no per-user identity, no revocation, and no audit trail.
+What that gate covers, and why it has to:
 
-Consequences worth being deliberate about:
+- Every page redirects to `/login` when unauthenticated.
+- **`/api/*` too.** `next.config.ts` rewrites that prefix to the Trust API,
+  which has no authentication of its own, and proxy runs *before* rewrites.
+  If you ever add an nginx `location` that reaches the API directly, you have
+  bypassed the only gate there is.
 
-- **Do not remove the `auth_basic` lines** until real authentication exists in
-  the app. Trust supports it: `auth {}` on a route gates it behind a JWT plus a
-  permission-row lookup, which is what `UserPermission` would be for.
-- The data is personal data under the GDPR. A shared password is defensible for
-  a single-operator back office; it would not be for a team.
-- The API port is bound to `127.0.0.1`, so basic auth cannot be bypassed by
-  hitting `:3010` directly from outside — but anyone with a shell on the box
-  can reach it unauthenticated.
+Mechanics:
+
+| | |
+|---|---|
+| Password | scrypt, in `APP_PASSWORD_HASH`, compared in constant time |
+| Session | HMAC-signed cookie, httpOnly, `sameSite=lax`, `secure`, 30 days |
+| Brute force | 10 attempts per IP per 15 minutes, plus a 400ms pad on failure |
+| Secrets | `/srv/client-manager/shared/web-env`, mode 0600 |
+
+Rotating `SESSION_SECRET` invalidates every outstanding session at once.
+
+The hash uses `:` as its separator rather than the conventional `$`, because
+the value passes through a systemd `EnvironmentFile` and a `.env`, and `$` is
+read there as variable interpolation — which truncates the hash and makes
+every correct password fail.
+
+### It is still one shared password
+
+There is no per-user identity, no audit trail, and no way to revoke one
+person's access without changing everyone's. That is proportionate for a
+single-operator back office holding your own client list; it would not be for
+a team. Trust can generate real per-route authorization (`auth {}` against a
+permission table) when that day comes.
 
 ## 4. Rollback
 
