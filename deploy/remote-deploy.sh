@@ -41,9 +41,13 @@ check_api() {
   return 1
 }
 
+# Hit /login rather than /: it is the one route the auth proxy lets through
+# unauthenticated, and a 200 there proves the app actually rendered a page.
+# "/" only ever 307s to /login now, and a check that accepted a redirect would
+# pass even when every real page is broken.
 check_web() {
   for _ in $(seq 1 30); do
-    if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/")" = "200" ]; then
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/login")" = "200" ]; then
       return 0
     fi
     sleep 2
