@@ -16,43 +16,38 @@ That layout deliberately mirrors `/srv/communication` on the same box.
 
 ## 0. Current state
 
-Everything in section 2 is **done**. The stack is deployed and running:
+**Live at https://clients.skalable.fr** — everything in sections 1–2 is done.
 
 | | |
 |---|---|
-| GitHub secrets and variables | set |
-| Server provisioned | Postgres 18.6, 8 databases seeded, both units enabled |
-| `client-manager-api` / `client-manager-web` | active on 3010 / 3011 |
-| Deploy workflow | green end to end |
+| DNS | `clients.skalable.fr` → `51.68.220.148` |
+| TLS | Let's Encrypt, expires 8 Dec 2026, `certbot.timer` active |
+| nginx | site enabled, HTTP→HTTPS, HSTS, `noindex`, basic auth |
+| Postgres | 18.6, 8 databases seeded |
+| Services | `client-manager-api` :3010, `client-manager-web` :3011 |
+| Deploy workflow | green; push to `main` ships a release |
 
-**One step remains, and it needs you:** `clients.skalable.fr` has no DNS
-record. Until it points at `51.68.220.148` there is no public URL, because
-certbot cannot issue a certificate for a name that does not resolve, and the
-nginx site is therefore not enabled.
-
-Until then, reach it over an SSH tunnel:
+**One thing left for you: set your basic-auth password.**
 
 ```bash
-ssh -L 3011:127.0.0.1:3011 ubuntu@51.68.220.148
-# then open http://localhost:3011
-```
-
-To finish, add the DNS A record and run:
-
-```bash
-sudo ln -s /etc/nginx/sites-available/client-manager /etc/nginx/sites-enabled/
-sudo certbot --nginx -d clients.skalable.fr
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-**Set your own basic-auth password before that goes live.** Provisioning wrote
-a random one that nobody knows, deliberately — replace it with:
-
-```bash
+ssh ubuntu@51.68.220.148
 sudo htpasswd /etc/nginx/.htpasswd-client-manager hugo
 ```
 
----
+Provisioning wrote a random password that nobody knows — deliberately, so it
+never passed through a chat log or a shell history. The site is up and the
+gate is shut; that command is what opens it for you. No nginx reload needed,
+the file is read per request.
+
+### Certificate renewal
+
+Renewal uses the webroot at `/var/www/certbot`, and the `:80` block serves
+`/.well-known/acme-challenge/` before the HTTPS redirect and outside the auth
+gate. That path was tested end to end after the site went live — an ACME probe
+fetched over plain HTTP returned 200 — so the automatic renewal in ~60 days
+has a working route. If you ever rewrite the `:80` block, keep that location
+ahead of the `return 301`, or renewal fails silently until the certificate
+expires.
 
 ## 1. The server it lands on
 
