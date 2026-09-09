@@ -6,9 +6,9 @@ import type { ReactNode } from "react";
 import { Sidebar } from "@/components/layout/sidebar";
 
 /**
- * The login page is the one route that must render without the app chrome —
- * showing a nav sidebar to someone who is not signed in would be misleading
- * and every link in it would just bounce back to /login.
+ * The login page is the one route that renders without the app chrome —
+ * a nav sidebar shown to someone who is not signed in would be misleading,
+ * and every link in it would bounce straight back to /login.
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
