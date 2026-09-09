@@ -14,6 +14,46 @@ That layout deliberately mirrors `/srv/communication` on the same box.
 
 ---
 
+## 0. Current state
+
+Everything in section 2 is **done**. The stack is deployed and running:
+
+| | |
+|---|---|
+| GitHub secrets and variables | set |
+| Server provisioned | Postgres 18.6, 8 databases seeded, both units enabled |
+| `client-manager-api` / `client-manager-web` | active on 3010 / 3011 |
+| Deploy workflow | green end to end |
+
+**One step remains, and it needs you:** `clients.skalable.fr` has no DNS
+record. Until it points at `51.68.220.148` there is no public URL, because
+certbot cannot issue a certificate for a name that does not resolve, and the
+nginx site is therefore not enabled.
+
+Until then, reach it over an SSH tunnel:
+
+```bash
+ssh -L 3011:127.0.0.1:3011 ubuntu@51.68.220.148
+# then open http://localhost:3011
+```
+
+To finish, add the DNS A record and run:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/client-manager /etc/nginx/sites-enabled/
+sudo certbot --nginx -d clients.skalable.fr
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**Set your own basic-auth password before that goes live.** Provisioning wrote
+a random one that nobody knows, deliberately — replace it with:
+
+```bash
+sudo htpasswd /etc/nginx/.htpasswd-client-manager hugo
+```
+
+---
+
 ## 1. The server it lands on
 
 `51.68.220.148` already runs two live sites. Nothing here touches them:
@@ -48,9 +88,17 @@ Repository **secrets**:
 | `DEPLOY_KNOWN_HOSTS` | The server's host key, pinned |
 
 **`GH_BUILD_TOKEN` must be a token, not a deploy key.** GitHub refuses to
-register the same deploy key on more than one repository, and the build needs
-three. Use a fine-grained PAT with *Contents: read* on those three repos, or a
-machine user's classic PAT with `repo` scope.
+register the same deploy key on more than one repository. Only the two
+BH-World crates are private — `trust-env/trust` is public and needs no
+credential.
+
+The token currently stored is the `gh` CLI's own OAuth token, which carries
+full `repo` scope across every repository the account can see. That was the
+quickest way to a working pipeline, but it is broader than this build needs.
+Worth replacing with a fine-grained PAT limited to *Contents: read* on
+`BH-World/common` and `BH-World/auth` — and note the CLI token is revoked
+whenever `gh auth logout` runs, which would break deploys with no obvious
+cause.
 
 Generate the deploy key and pin the host key:
 
