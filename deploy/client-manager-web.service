@@ -1,0 +1,44 @@
+# /etc/systemd/system/client-manager-web.service
+#
+# The Next.js standalone dashboard. Installed by deploy/provision.sh.
+#
+# Port 3011. Talks to the API over 127.0.0.1:3010 through the /api/* rewrite
+# that was baked in at build time.
+
+[Unit]
+Description=Client Manager dashboard (Next.js standalone)
+After=network-online.target client-manager-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+
+# The standalone ROOT (the directory holding server.js). This is a symlink;
+# systemd resolves it at start, so a release swap plus a restart picks up the
+# new one.
+WorkingDirectory=/srv/client-manager/current/web
+
+Environment=NODE_ENV=production
+Environment=PORT=3011
+Environment=HOSTNAME=127.0.0.1
+
+ExecStart=/usr/bin/node server.js
+
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+# --- hardening ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

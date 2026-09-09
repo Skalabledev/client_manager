@@ -1,0 +1,20 @@
+# Explicit project name: without it Compose derives one from this directory
+# ("dev-setup"), which collides with any sibling project whose compose file
+# also lives in a dev-setup/ folder and silently replaces its containers.
+name: client-manager
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: client-manager-postgres
+    ports:
+      - "5436:5432"
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - client-manager-postgres-data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/10-schema.sql
+      - ./seed.sql:/docker-entrypoint-initdb.d/20-seed.sql
+
+volumes:
+  client-manager-postgres-data:

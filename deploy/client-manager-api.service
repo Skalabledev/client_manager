@@ -1,0 +1,48 @@
+# /etc/systemd/system/client-manager-api.service
+#
+# The Trust-generated axum API. Installed by deploy/provision.sh.
+#
+# Port 3010 — 3000 is skalable-web.service and 3001 is communication-web.service.
+#
+# Binds to 127.0.0.1 only. Nothing outside the box should reach the API
+# directly: it has no authentication of its own, and the only gate in front of
+# the dashboard is nginx basic auth.
+
+[Unit]
+Description=Client Manager API (Trust-generated)
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+
+WorkingDirectory=/srv/client-manager/current/api
+
+Environment=HOST=127.0.0.1
+Environment=PORT=3010
+
+# The eight <INFRA>_DB_URL variables. Not in git; written by provision.sh.
+EnvironmentFile=/srv/client-manager/shared/env
+
+ExecStart=/srv/client-manager/current/api/client-manager-api
+
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+# --- hardening (mirrors communication-web.service) ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/srv/client-manager/shared
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

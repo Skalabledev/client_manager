@@ -1,0 +1,280 @@
+# Skalable Client Manager
+
+Personal CRM for running Skalable's client side: clients, contacts, a
+prospect→client pipeline, a per-client history timeline, and reminders.
+
+Two halves:
+
+- **Backend** — declared entirely in **`client_manager.tr`** and compiled to
+  Rust by [Trust](../../trust_env/trust). There is no hand-written backend
+  code here; `out/` is generated and is deleted and rebuilt on every compile.
+- **Frontend** — `web/`, a Next.js dashboard in French, matching
+  `skalable-web-centdeux`'s stack (Next 16, Tailwind 4, shadcn/base-ui,
+  Biome, pnpm).
+
+Scope is **V1 (core CRM)** from the plan: clients, contacts, pipeline stages,
+tags, timeline, reminders, settings. Projects, invoicing, documents, tasks and
+the reminder delivery channels are later phases.
+
+---
+
+## Running it
+
+```bash
+./dev.sh up         # postgres + API + dashboard, then prints the URLs
+```
+
+Then open **http://localhost:3001**.
+
+| | |
+|---|---|
+| Dashboard | http://localhost:3001 |
+| API | http://localhost:3000 |
+| Live API docs | http://localhost:3000/app |
+| Postgres | `localhost:5436` |
+
+```bash
+./dev.sh status     # what is up right now
+./dev.sh logs       # tail the API and dashboard logs
+./dev.sh down       # stop API + dashboard, leave postgres running
+./dev.sh stop       # stop everything
+
+./dev.sh gen        # recompile client_manager.tr -> out/
+./dev.sh api        # run just the API, in the foreground
+./dev.sh web        # run just the dashboard, in the foreground
+./dev.sh reset      # wipe the database and re-apply schema.sql + seed.sql
+./dev.sh demo       # load sample French client data
+./dev.sh smoke      # hit every API route and assert its status
+./dev.sh check      # verify the dashboard's derived logic against live data
+```
+
+To see it with data in it: `./dev.sh reset && ./dev.sh demo`.
+
+**`smoke` and `check` are the two regression checks.** Trust regenerates the
+whole adapter on every compile, so `smoke` is the cheapest way to catch a
+route that silently vanished or changed shape (it asserts against known ids,
+so run it on a freshly `reset` database). `check` covers the ordering,
+bucketing and relance rules that the backend cannot do and the frontend
+therefore computes itself — a mistake there renders as a plausible-looking
+dashboard rather than an error.
+
+Requirements: Docker, Node 20+/pnpm, Rust 1.85+, and the `trust` binary built
+at `~/Perso/trust_env/trust/target/debug/trust` (override with `TRUST_BIN=`).
+The generated crate depends on the private `BH-World/common` git repo, so
+building it needs SSH access (already in the local cargo cache).
+
+### Editing the model
+
+Change `client_manager.tr`, then `./dev.sh gen`. If you added or changed a
+field, apply the matching change to `dev-setup/schema.sql` — Trust generates
+no migrations, and the generated SQL will fail against a stale table.
+
+---
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `client_manager.tr` | The whole backend. The only source of truth. |
+| `dev-setup/schema.sql` | Hand-written DDL for the 8 databases. Must match the `.tr` types. |
+| `dev-setup/seed.sql` | The six pipeline stages and default settings. |
+| `dev-setup/docker-compose.yml` | Local postgres on `:5436`. |
+| `web/` | Next.js dashboard. The only hand-written application code. |
+| `dev.sh` | Start / stop / reset / test the whole stack. |
+| `deploy/` | Server provisioning, systemd units, nginx site, release script. |
+| `.github/workflows/deploy.yml` | Builds both halves and ships them to the VPS. |
+| `DEPLOYMENT.md` | How the deploy works, and what to set up once. |
+| `scripts/smoke.sh` | Asserts a status code for all 41 routes plus `/app` and a 404 case. |
+| `scripts/demo-data.sh` | Sample French client data for a freshly reset database. |
+| `web/scripts/check-logic.mjs` | Asserts the dashboard's derived logic against live API data. |
+| `out/` | Generated Rust. Disposable, gitignored, never hand-edit. |
+| `.cargo-target/` | Build cache, kept outside `out/` so regenerating doesn't force a full rebuild. |
+
+Trust gives each `psql` infra **its own database** (named after the entity,
+lowercased), reached through `<INFRA_NAME>_DB_URL` in `out/main/.env`. So
+there are eight databases, and no foreign keys, joins or cross-entity
+transactions are possible — relationships are plain `*_id` columns that the
+caller resolves with a second request.
+
+---
+
+## Data model
+
+Eight entities. Trust's type system has only `String`, `Int` (i64), `Float`,
+`Decimal` and `Uuid` — no booleans, no dates, no enums, no optionals, no
+arrays — so:
+
+- **Timestamps are `Int`**, Unix epoch seconds (`created_at`, `due_at`, …).
+- **Booleans are `Int`**, 0 or 1 (`is_primary`, `is_won`, `deleted`).
+- **Enums are `String`**, validated by convention only (`kind`, `state`, `source`).
+- **Absence is a zero value**: `contact_id: 0` means "no contact", `""` means
+  "not filled in". There is no `null`.
+
+| Entity | Table | Fields |
+|---|---|---|
+| `PipelineStage` | `pipeline_stages` | `name`, `position`, `is_won`, `is_lost` |
+| `Client` | `clients` | `kind` (`company`\|`individual`), `name`, `legal_name`, `siret`, `website`, `sector`, `address`, `stage_id`, `state` (`prospect`\|`active`\|`dormant`\|`lost`), `source`, `notes`, `created_at`, `updated_at`, `deleted` |
+| `Contact` | `contacts` | `client_id`, `first_name`, `last_name`, `role`, `email`, `phone`, `is_primary`, `notes`, `created_at` |
+| `Tag` | `tags` | `name` |
+| `ClientTag` | `client_tags` | `client_id`, `tag_id` |
+| `TimelineEntry` | `timeline_entrys` | `client_id`, `contact_id`, `kind` (`note`\|`call`\|`meeting`\|`email`\|`system`), `source` (`manual`\|`system`\|`gmail`), `subject`, `content`, `duration_minutes`, `occurred_at`, `created_at`, `external_ref` |
+| `Reminder` | `reminders` | `client_id`, `contact_id`, `title`, `notes`, `due_at`, `state` (`pending`\|`done`\|`snoozed`), `snoozed_until`, `recurrence`, `created_at`, `completed_at` |
+| `AppSetting` | `app_settings` | `key`, `value` |
+
+Every entity also has `id: Int`, assigned by Postgres.
+
+Three field names are worth explaining, because they read as arbitrary:
+`state` rather than `status` and `content` rather than `body` because
+`status` and `body` are reserved words in the Trust lexer and cannot be
+field names; and the timeline's table is `timeline_entrys`, not
+`timeline_entries`, because Trust pluralises by appending a flat `s`.
+
+---
+
+## API
+
+Base URL `http://localhost:3000`. All JSON.
+
+**Response envelopes.** A single record comes back wrapped in the entity's
+name, a collection in its pluralised name:
+
+```json
+{ "client":  { "id": 1, ... } }
+{ "clients": [ { "id": 1, ... } ] }
+```
+
+**Request bodies.** Two quirks inherited from the generated code, both real:
+
+- `POST` bodies must include `"id": 0`. The field is required by the
+  generated deserializer and then ignored — the `INSERT` never lists it, so
+  Postgres assigns the real id.
+- `PUT` bodies must include **every** field *except* `id`, which comes from
+  the path. There is no partial update: send the full record back.
+
+**List parameters.** `limit` and `offset` are required on every list route
+and arrive in the **query string** (a `GET` cannot carry a body). Filter
+values arrive the same way.
+
+### Routes
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/pipeline-stages` | |
+| `GET` | `/pipeline-stages` | `?limit&offset` |
+| `PUT` | `/pipeline-stages/:id` | |
+| `DELETE` | `/pipeline-stages/:id` | |
+| `POST` | `/clients` | |
+| `GET` | `/clients` | `?limit&offset&deleted=0` |
+| `GET` | `/clients/by-state` | `?limit&offset&state&deleted=0` |
+| `GET` | `/clients/by-stage` | `?limit&offset&stage_id&deleted=0` |
+| `GET` | `/clients/:id` | |
+| `PUT` | `/clients/:id` | |
+| `PUT` | `/clients/:id/archive` | soft delete: same body with `deleted: 1` |
+| `POST` | `/contacts` | |
+| `GET` | `/contacts/:id` | |
+| `GET` | `/clients/:client_id/contacts` | `?limit&offset` |
+| `PUT` | `/contacts/:id` | |
+| `DELETE` | `/contacts/:id` | hard delete |
+| `POST` | `/tags` | |
+| `GET` | `/tags` | `?limit&offset` |
+| `DELETE` | `/tags/:id` | |
+| `POST` | `/client-tags` | attach a tag to a client |
+| `GET` | `/clients/:client_id/tags` | `?limit&offset` — returns join rows, not tag names |
+| `DELETE` | `/client-tags/:id` | |
+| `POST` | `/timeline-entries` | |
+| `GET` | `/timeline-entries` | `?limit&offset` — recent activity, all clients |
+| `GET` | `/timeline-entries/:id` | |
+| `GET` | `/clients/:client_id/timeline-entries` | `?limit&offset` |
+| `GET` | `/clients/:client_id/timeline-entries/by-kind` | `?limit&offset&kind` |
+| `PUT` | `/timeline-entries/:id` | |
+| `DELETE` | `/timeline-entries/:id` | |
+| `POST` | `/reminders` | |
+| `GET` | `/reminders` | `?limit&offset` |
+| `GET` | `/reminders/by-state` | `?limit&offset&state` |
+| `GET` | `/reminders/:id` | |
+| `GET` | `/clients/:client_id/reminders` | `?limit&offset` |
+| `PUT` | `/reminders/:id` | |
+| `PUT` | `/reminders/:id/complete` | same body with `state: "done"` and `completed_at` |
+| `DELETE` | `/reminders/:id` | |
+| `POST` | `/settings` | |
+| `GET` | `/settings` | `?limit&offset` |
+| `PUT` | `/settings/:id` | |
+| `GET` | `/app` | dev-mode live API docs page |
+
+Errors: `404` when a record isn't found, `500` on a storage failure. Those
+two are hardcoded by Trust and can't be remapped.
+
+### Example
+
+```bash
+curl -X POST localhost:3000/clients -H 'content-type: application/json' -d '{
+  "id": 0, "kind": "company", "name": "Boulangerie Martin",
+  "legal_name": "SARL Martin", "siret": "81234567800017",
+  "website": "https://martin.fr", "sector": "Commerce",
+  "address": "12 rue des Lilas, Lyon", "stage_id": 3,
+  "state": "prospect", "source": "Recommandation", "notes": "",
+  "created_at": 1757404800, "updated_at": 1757404800, "deleted": 0
+}'
+
+curl 'localhost:3000/clients?limit=20&offset=0&deleted=0'
+```
+
+---
+
+## The dashboard
+
+`web/` is a Next.js app in French. Screens: **Tableau de bord** (rappels du
+jour, pipeline, activité récente, clients à relancer), **Clients** (list with
+search and filters), **fiche client** (aperçu / historique / contacts /
+rappels), **Pipeline** (kanban, drag to move), **Rappels**, **Réglages**.
+
+The browser never talks to `:3000` directly. The generated axum server sends
+no CORS headers, so `web/next.config.ts` rewrites `/api/*` to it and every
+request stays same-origin. `API_ORIGIN` overrides the target.
+
+### What it has to do itself
+
+Trust generates storage plumbing, not business logic. Four things the plan
+asks for cannot come from the backend, so the frontend does them — all four
+live in `web/src/lib/derive.ts` and `web/src/lib/actions.ts`, covered by
+`./dev.sh check`:
+
+1. **System timeline entries.** Nothing runs server-side when a stage
+   changes, so `moveClientToStage` does two writes: the client row, then a
+   `kind: "system"` timeline entry recording the move. The client detail page
+   and the pipeline board both go through that one helper so they can't
+   drift.
+2. **Ordering.** Trust's `list` has no `ORDER BY`, so `byOccurredDesc` /
+   `byDueAsc` sort after fetching.
+3. **Reminders due today or overdue.** Filters are equality-only — there is
+   no `due_at <= now` — so `bucketReminders` splits pending reminders into
+   overdue / today / this week / later in the browser.
+4. **"Clients à relancer".** Same reason, plus it spans two entities.
+   `clientsToRelance` joins clients against the timeline and applies
+   `relance_threshold_days` from `/settings`.
+
+### Backend quirks the API client absorbs
+
+`web/src/lib/api.ts` is the only place that knows about them, so no component
+deals with any of this: `POST` bodies need a throwaway `"id": 0`; `PUT` needs
+every field except `id`; lists need explicit `limit`/`offset`; the timeline
+collection really is called `timeline_entrys`; and `deleted=0` has to be
+passed or archived clients come back too.
+
+Two smaller consequences: `GET /clients/:client_id/tags` returns join rows
+(`{client_id, tag_id}`), so the client resolves names against `/tags`; and
+`deleted=0` is a filter the caller must remember to pass — nothing enforces
+it, so a list route called without it will include archived clients.
+
+## Deliberate gaps
+
+- **No authentication.** Every API route is open and the dashboard is a thin
+  client over it. In production the only gate is HTTP basic auth in nginx
+  (see [DEPLOYMENT.md](DEPLOYMENT.md) section 3) — an interim measure, not a
+  substitute for the `auth {}` routes Trust can generate. Locally, do not
+  expose the API beyond localhost.
+- **One email and one phone per contact.** The plan wanted lists; Trust has
+  no array type. Additional addresses would need a `contact_channels` entity.
+- **No cascade.** Deleting a client's row does not touch its contacts,
+  timeline or reminders — separate databases, no foreign keys. Archiving
+  (`deleted: 1`) is the intended path and leaves everything in place.

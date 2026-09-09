@@ -1,0 +1,477 @@
+type PipelineStage {
+    id: Int,
+    name: String,
+    position: Int,
+    is_won: Int,
+    is_lost: Int
+    export PipelineStage
+}
+
+type Client {
+    id: Int,
+    kind: String,
+    name: String,
+    legal_name: String,
+    siret: String,
+    website: String,
+    sector: String,
+    address: String,
+    stage_id: Int,
+    state: String,
+    source: String,
+    notes: String,
+    created_at: Int,
+    updated_at: Int,
+    deleted: Int
+    export Client
+}
+
+type Contact {
+    id: Int,
+    client_id: Int,
+    first_name: String,
+    last_name: String,
+    role: String,
+    email: String,
+    phone: String,
+    is_primary: Int,
+    notes: String,
+    created_at: Int
+    export Contact
+}
+
+type Tag {
+    id: Int,
+    name: String
+    export Tag
+}
+
+type ClientTag {
+    id: Int,
+    client_id: Int,
+    tag_id: Int
+    export ClientTag
+}
+
+type TimelineEntry {
+    id: Int,
+    client_id: Int,
+    contact_id: Int,
+    kind: String,
+    source: String,
+    subject: String,
+    content: String,
+    duration_minutes: Int,
+    occurred_at: Int,
+    created_at: Int,
+    external_ref: String
+    export TimelineEntry
+}
+
+type Reminder {
+    id: Int,
+    client_id: Int,
+    contact_id: Int,
+    title: String,
+    notes: String,
+    due_at: Int,
+    state: String,
+    snoozed_until: Int,
+    recurrence: String,
+    created_at: Int,
+    completed_at: Int
+    export Reminder
+}
+
+type AppSetting {
+    id: Int,
+    key: String,
+    value: String
+    export AppSetting
+}
+
+infra PipelineStageInfra {
+    storage {
+        psql {
+            entity: PipelineStage
+        }
+    }
+}
+
+infra ClientInfra {
+    storage {
+        psql {
+            entity: Client
+        }
+    }
+}
+
+infra ContactInfra {
+    storage {
+        psql {
+            entity: Contact
+        }
+    }
+}
+
+infra TagInfra {
+    storage {
+        psql {
+            entity: Tag
+        }
+    }
+}
+
+infra ClientTagInfra {
+    storage {
+        psql {
+            entity: ClientTag
+        }
+    }
+}
+
+infra TimelineEntryInfra {
+    storage {
+        psql {
+            entity: TimelineEntry
+        }
+    }
+}
+
+infra ReminderInfra {
+    storage {
+        psql {
+            entity: Reminder
+        }
+    }
+}
+
+infra AppSettingInfra {
+    storage {
+        psql {
+            entity: AppSetting
+        }
+    }
+}
+
+use_case CreatePipelineStageUseCase {
+    call: PipelineStageInfra.save_one
+}
+
+use_case ListPipelineStagesUseCase {
+    call: PipelineStageInfra.list
+}
+
+use_case UpdatePipelineStageUseCase {
+    call: PipelineStageInfra.update_one
+}
+
+use_case DeletePipelineStageUseCase {
+    call: PipelineStageInfra.delete
+}
+
+use_case CreateClientUseCase {
+    call: ClientInfra.save_one
+}
+
+use_case GetClientUseCase {
+    call: ClientInfra.find_one
+}
+
+use_case ListClientsUseCase {
+    call: ClientInfra.list
+    filters {
+        deleted: input.deleted
+    }
+}
+
+use_case ListClientsByStateUseCase {
+    call: ClientInfra.list
+    filters {
+        state: input.state
+        deleted: input.deleted
+    }
+}
+
+use_case ListClientsByStageUseCase {
+    call: ClientInfra.list
+    filters {
+        stage_id: input.stage_id
+        deleted: input.deleted
+    }
+}
+
+use_case UpdateClientUseCase {
+    call: ClientInfra.update_one
+}
+
+use_case ArchiveClientUseCase {
+    call: ClientInfra.update_one
+}
+
+use_case CreateContactUseCase {
+    call: ContactInfra.save_one
+}
+
+use_case GetContactUseCase {
+    call: ContactInfra.find_one
+}
+
+use_case ListContactsForClientUseCase {
+    call: ContactInfra.list
+    filters {
+        client_id: input.client_id
+    }
+}
+
+use_case UpdateContactUseCase {
+    call: ContactInfra.update_one
+}
+
+use_case DeleteContactUseCase {
+    call: ContactInfra.delete
+}
+
+use_case CreateTagUseCase {
+    call: TagInfra.save_one
+}
+
+use_case ListTagsUseCase {
+    call: TagInfra.list
+}
+
+use_case DeleteTagUseCase {
+    call: TagInfra.delete
+}
+
+use_case AddTagToClientUseCase {
+    call: ClientTagInfra.save_one
+}
+
+use_case ListTagsForClientUseCase {
+    call: ClientTagInfra.list
+    filters {
+        client_id: input.client_id
+    }
+}
+
+use_case RemoveTagFromClientUseCase {
+    call: ClientTagInfra.delete
+}
+
+use_case CreateTimelineEntryUseCase {
+    call: TimelineEntryInfra.save_one
+}
+
+use_case GetTimelineEntryUseCase {
+    call: TimelineEntryInfra.find_one
+}
+
+use_case ListTimelineEntriesUseCase {
+    call: TimelineEntryInfra.list
+}
+
+use_case ListTimelineForClientUseCase {
+    call: TimelineEntryInfra.list
+    filters {
+        client_id: input.client_id
+    }
+}
+
+use_case ListTimelineForClientByKindUseCase {
+    call: TimelineEntryInfra.list
+    filters {
+        client_id: input.client_id
+        kind: input.kind
+    }
+}
+
+use_case UpdateTimelineEntryUseCase {
+    call: TimelineEntryInfra.update_one
+}
+
+use_case DeleteTimelineEntryUseCase {
+    call: TimelineEntryInfra.delete
+}
+
+use_case CreateReminderUseCase {
+    call: ReminderInfra.save_one
+}
+
+use_case GetReminderUseCase {
+    call: ReminderInfra.find_one
+}
+
+use_case ListRemindersUseCase {
+    call: ReminderInfra.list
+}
+
+use_case ListRemindersByStateUseCase {
+    call: ReminderInfra.list
+    filters {
+        state: input.state
+    }
+}
+
+use_case ListRemindersForClientUseCase {
+    call: ReminderInfra.list
+    filters {
+        client_id: input.client_id
+    }
+}
+
+use_case UpdateReminderUseCase {
+    call: ReminderInfra.update_one
+}
+
+use_case CompleteReminderUseCase {
+    call: ReminderInfra.update_one
+}
+
+use_case DeleteReminderUseCase {
+    call: ReminderInfra.delete
+}
+
+use_case CreateAppSettingUseCase {
+    call: AppSettingInfra.save_one
+}
+
+use_case ListAppSettingsUseCase {
+    call: AppSettingInfra.list
+}
+
+use_case UpdateAppSettingUseCase {
+    call: AppSettingInfra.update_one
+}
+
+adapter HttpApi {
+    http {
+        on: "${HOST}:${PORT}"
+        routes {
+            POST "/pipeline-stages" {
+                use_case: CreatePipelineStageUseCase
+            }
+            GET "/pipeline-stages" {
+                use_case: ListPipelineStagesUseCase
+            }
+            PUT "/pipeline-stages/:id" {
+                use_case: UpdatePipelineStageUseCase
+            }
+            DELETE "/pipeline-stages/:id" {
+                use_case: DeletePipelineStageUseCase
+            }
+            POST "/clients" {
+                use_case: CreateClientUseCase
+            }
+            GET "/clients" {
+                use_case: ListClientsUseCase
+            }
+            GET "/clients/by-state" {
+                use_case: ListClientsByStateUseCase
+            }
+            GET "/clients/by-stage" {
+                use_case: ListClientsByStageUseCase
+            }
+            GET "/clients/:id" {
+                use_case: GetClientUseCase
+            }
+            PUT "/clients/:id" {
+                use_case: UpdateClientUseCase
+            }
+            PUT "/clients/:id/archive" {
+                use_case: ArchiveClientUseCase
+            }
+            POST "/contacts" {
+                use_case: CreateContactUseCase
+            }
+            GET "/contacts/:id" {
+                use_case: GetContactUseCase
+            }
+            GET "/clients/:client_id/contacts" {
+                use_case: ListContactsForClientUseCase
+            }
+            PUT "/contacts/:id" {
+                use_case: UpdateContactUseCase
+            }
+            DELETE "/contacts/:id" {
+                use_case: DeleteContactUseCase
+            }
+            POST "/tags" {
+                use_case: CreateTagUseCase
+            }
+            GET "/tags" {
+                use_case: ListTagsUseCase
+            }
+            DELETE "/tags/:id" {
+                use_case: DeleteTagUseCase
+            }
+            POST "/client-tags" {
+                use_case: AddTagToClientUseCase
+            }
+            GET "/clients/:client_id/tags" {
+                use_case: ListTagsForClientUseCase
+            }
+            DELETE "/client-tags/:id" {
+                use_case: RemoveTagFromClientUseCase
+            }
+            POST "/timeline-entries" {
+                use_case: CreateTimelineEntryUseCase
+            }
+            GET "/timeline-entries" {
+                use_case: ListTimelineEntriesUseCase
+            }
+            GET "/timeline-entries/:id" {
+                use_case: GetTimelineEntryUseCase
+            }
+            GET "/clients/:client_id/timeline-entries" {
+                use_case: ListTimelineForClientUseCase
+            }
+            GET "/clients/:client_id/timeline-entries/by-kind" {
+                use_case: ListTimelineForClientByKindUseCase
+            }
+            PUT "/timeline-entries/:id" {
+                use_case: UpdateTimelineEntryUseCase
+            }
+            DELETE "/timeline-entries/:id" {
+                use_case: DeleteTimelineEntryUseCase
+            }
+            POST "/reminders" {
+                use_case: CreateReminderUseCase
+            }
+            GET "/reminders" {
+                use_case: ListRemindersUseCase
+            }
+            GET "/reminders/by-state" {
+                use_case: ListRemindersByStateUseCase
+            }
+            GET "/reminders/:id" {
+                use_case: GetReminderUseCase
+            }
+            GET "/clients/:client_id/reminders" {
+                use_case: ListRemindersForClientUseCase
+            }
+            PUT "/reminders/:id" {
+                use_case: UpdateReminderUseCase
+            }
+            PUT "/reminders/:id/complete" {
+                use_case: CompleteReminderUseCase
+            }
+            DELETE "/reminders/:id" {
+                use_case: DeleteReminderUseCase
+            }
+            POST "/settings" {
+                use_case: CreateAppSettingUseCase
+            }
+            GET "/settings" {
+                use_case: ListAppSettingsUseCase
+            }
+            PUT "/settings/:id" {
+                use_case: UpdateAppSettingUseCase
+            }
+        }
+    }
+}
+
+app Main: run {
+    HttpApi
+}

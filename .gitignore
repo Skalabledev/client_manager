@@ -1,0 +1,14 @@
+# Regenerated in full by every `trust` compile — never hand-edit, never commit.
+/out
+
+# Compile log from dev.sh (trust dumps its token stream and AST on success).
+/.trust-compile.log
+
+# Cargo build cache for the generated crate, kept outside out/ so that
+# regenerating does not force a full rebuild.
+/.cargo-target
+
+# Frontend build output and dependencies (web/.gitignore covers the rest).
+/web/node_modules
+/web/.next
+/.dev

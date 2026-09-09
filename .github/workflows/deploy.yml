@@ -1,0 +1,199 @@
+name: Deploy
+
+# Builds both halves of the app and ships them to the VPS.
+#
+# The build has three private inputs, all reached with one token
+# (GH_BUILD_TOKEN, see DEPLOYMENT.md): the `trust` compiler from
+# trust-env/trust, and the `common` + `auth` cargo crates from BH-World.
+# Cargo wants those over ssh://git@github.com, so the token is wired in with
+# a git `insteadOf` rewrite rather than an SSH key — one credential instead
+# of three GitHub deploy keys, which GitHub will not let you reuse across
+# repositories anyway.
+#
+# Layout on the server mirrors /srv/communication: releases/<sha>, a `current`
+# symlink, and shared/ for things that must outlive a release. The swap,
+# health check and rollback all happen in deploy/remote-deploy.sh.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "client_manager.tr"
+      - "web/**"
+      - "deploy/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+# Never cancel a deploy in flight: the release swap and the health check are
+# not atomic, and a half-applied deploy is worse than a queued one.
+concurrency:
+  group: deploy-client-manager
+  cancel-in-progress: false
+
+env:
+  REMOTE_ROOT: /srv/client-manager
+  API_PORT: "3010"
+  WEB_PORT: "3011"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Lets both `actions/checkout` of the private trust repo and cargo's
+      # ssh:// git dependencies authenticate with the same token.
+      - name: Authenticate git to the private repos
+        env:
+          TOKEN: ${{ secrets.GH_BUILD_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::GH_BUILD_TOKEN is not set. See DEPLOYMENT.md section 2."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "git@github.com:"
+
+      - name: Check out the trust compiler
+        uses: actions/checkout@v4
+        with:
+          repository: trust-env/trust
+          token: ${{ secrets.GH_BUILD_TOKEN }}
+          path: .trust
+          fetch-depth: 1
+
+      - name: Record the trust revision
+        id: trust
+        run: echo "sha=$(git -C .trust rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The compiler only changes when trust does, so key its cache on that
+      # revision rather than rebuilding it on every deploy of this app.
+      - name: Cache the trust binary
+        id: trust-cache
+        uses: actions/cache@v4
+        with:
+          path: .trust/target/release/trust
+          key: trust-bin-${{ runner.os }}-${{ steps.trust.outputs.sha }}
+
+      - name: Build the trust compiler
+        if: steps.trust-cache.outputs.cache-hit != 'true'
+        run: cargo build --release --bin trust --manifest-path .trust/Cargo.toml
+
+      # No --dev: that flag scaffolds a .env (the server's env comes from
+      # systemd instead) and publishes a GET /app documentation page listing
+      # every route, which has no business being reachable in production.
+      - name: Generate the API from client_manager.tr
+        run: ./.trust/target/release/trust client_manager.tr > trust-compile.log 2>&1 || (tail -20 trust-compile.log; exit 1)
+
+      # Restored AFTER generation on purpose: trust deletes and recreates out/
+      # wholesale, so a cache restored before that step would be thrown away.
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            out/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('client_manager.tr') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build the API
+        working-directory: out
+        run: cargo build --release
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and type-check
+        working-directory: web
+        run: pnpm lint
+
+      # Next resolves rewrites at build time, not at boot, so the API origin
+      # has to be baked in here rather than supplied by systemd.
+      - name: Build the dashboard
+        working-directory: web
+        env:
+          API_ORIGIN: http://127.0.0.1:${{ env.API_PORT }}
+        run: pnpm build
+
+      # `output: "standalone"` deliberately omits .next/static and public/,
+      # which the server still has to serve. Assemble the whole release here
+      # so the VPS only ever receives a finished directory.
+      - name: Assemble the release
+        run: |
+          set -euo pipefail
+          rm -rf release && mkdir -p release/api release/web release/bin
+
+          cp out/target/release/main release/api/client-manager-api
+
+          cp -r web/.next/standalone/. release/web/
+          mkdir -p release/web/.next
+          cp -r web/.next/static release/web/.next/static
+          [ -d web/public ] && cp -r web/public release/web/public || true
+
+          cp deploy/remote-deploy.sh release/bin/
+          cp dev-setup/schema.sql dev-setup/seed.sql release/bin/
+          chmod +x release/bin/remote-deploy.sh release/api/client-manager-api
+
+          du -sh release/api release/web
+
+      - name: Open an SSH connection to the server
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
+            echo "::error::DEPLOY_SSH_KEY and DEPLOY_KNOWN_HOSTS must be set. See DEPLOYMENT.md section 2."
+            exit 1
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          # Pinned rather than ssh-keyscan'd: scanning at deploy time would
+          # trust whatever answers, which is the thing host keys prevent.
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload the release
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+          USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?set the DEPLOY_HOST repository variable}"
+          : "${USER:?set the DEPLOY_USER repository variable}"
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes" \
+            release/ "${USER}@${HOST}:${REMOTE_ROOT}/releases/${GITHUB_SHA}/"
+
+      - name: Swap, restart and health-check
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+          USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "${USER}@${HOST}" \
+            "REMOTE_ROOT='${REMOTE_ROOT}' SHA='${GITHUB_SHA}' API_PORT='${API_PORT}' WEB_PORT='${WEB_PORT}' \
+             bash '${REMOTE_ROOT}/releases/${GITHUB_SHA}/bin/remote-deploy.sh'"
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### Deployed \`${GITHUB_SHA::7}\`"
+            echo ""
+            echo "- API  \`127.0.0.1:${API_PORT}\`"
+            echo "- Web  \`127.0.0.1:${WEB_PORT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
