@@ -2,13 +2,12 @@ name: Deploy
 
 # Builds both halves of the app and ships them to the VPS.
 #
-# The build has three private inputs, all reached with one token
-# (GH_BUILD_TOKEN, see DEPLOYMENT.md): the `trust` compiler from
-# trust-env/trust, and the `common` + `auth` cargo crates from BH-World.
-# Cargo wants those over ssh://git@github.com, so the token is wired in with
-# a git `insteadOf` rewrite rather than an SSH key — one credential instead
-# of three GitHub deploy keys, which GitHub will not let you reuse across
-# repositories anyway.
+# The `trust` compiler comes from the public trust-env/trust, so it needs no
+# credential. The generated crate's `common` and `auth` dependencies are
+# private (BH-World) and cargo fetches them over ssh://git@github.com, so
+# GH_BUILD_TOKEN is wired in with a git `insteadOf` rewrite — a token rather
+# than deploy keys, because GitHub will not let one deploy key serve two
+# repositories.
 #
 # Layout on the server mirrors /srv/communication: releases/<sha>, a `current`
 # symlink, and shared/ for things that must outlive a release. The swap,
@@ -43,9 +42,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Lets both `actions/checkout` of the private trust repo and cargo's
-      # ssh:// git dependencies authenticate with the same token.
-      - name: Authenticate git to the private repos
+      # Cargo resolves the private BH-World crates over ssh://git@github.com.
+      # Rewriting that to an authenticated HTTPS URL avoids putting an SSH key
+      # on the runner just for two dependencies.
+      - name: Authenticate git to the private cargo dependencies
         env:
           TOKEN: ${{ secrets.GH_BUILD_TOKEN }}
         run: |
@@ -60,7 +60,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: trust-env/trust
-          token: ${{ secrets.GH_BUILD_TOKEN }}
           path: .trust
           fetch-depth: 1
 
