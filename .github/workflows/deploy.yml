@@ -58,8 +58,13 @@ jobs:
             echo "::error::GH_BUILD_TOKEN is not set. See DEPLOYMENT.md section 2."
             exit 1
           fi
+          # --add on the second: a plain `git config` replaces the key's value
+          # rather than appending, so writing both forms without it leaves only
+          # the last one — and cargo asks for the ssh:// form.
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
-          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "git@github.com:"
+          git config --global --add url."https://x-access-token:${TOKEN}@github.com/".insteadOf "git@github.com:"
+          echo "rewrites configured:"
+          git config --global --get-all url."https://x-access-token:${TOKEN}@github.com/".insteadOf | sed "s/^/  /"
 
       - name: Check out the trust compiler
         uses: actions/checkout@v4
