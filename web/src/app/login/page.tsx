@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,18 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // proxy.ts sends visitors here with ?error=sso when they came back from the
+  // portal still unauthenticated — the hand-off is misconfigured, and this form
+  // is the way in until it is fixed. Read in an effect for the same reason the
+  // comment above gives for `next`: window does not exist on the server, and
+  // seeding state from it would not match the prerendered HTML.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("error") === "sso") {
+      setError("Session portail refusée — connectez-vous ici.");
+    }
+  }, []);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();

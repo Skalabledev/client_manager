@@ -1,5 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server";
-
+import {
+  PORTAL_SESSION_COOKIE,
+  portalLoginUrl,
+  portalSsoEnabled,
+  SSO_MARKER,
+  verifyPortalSession,
+} from "@/lib/portal-session";
 import { isValidSessionToken, SESSION_COOKIE } from "@/lib/session";
 
 // Every request passes through here before any route renders, which is what
@@ -9,6 +15,13 @@ import { isValidSessionToken, SESSION_COOKIE } from "@/lib/session";
 // /api/* matters as much as the pages: next.config.ts rewrites it to the
 // Trust API, which has no authentication of its own. Proxy runs before those
 // rewrites, so this is the thing standing in front of the whole client base.
+//
+// Two things can authenticate a visitor now:
+//   1. a session from the Skalable portal -- the normal path, and the reason
+//      signing in at saas.skalable.fr is enough to reach this dashboard;
+//   2. this dashboard's own cookie from /login, kept as break-glass so a
+//      portal outage cannot lock every tool at once.
+// The local check runs first only because it is cheaper, not because it ranks.
 
 const PUBLIC_PATHS = ["/login", "/auth/login", "/auth/logout"];
 
@@ -32,16 +45,45 @@ export function proxy(request: NextRequest) {
     authenticated = false;
   }
 
-  if (authenticated) return NextResponse.next();
+  if (!authenticated) {
+    authenticated =
+      verifyPortalSession(request.cookies.get(PORTAL_SESSION_COOKIE)?.value) !==
+      null;
+  }
+
+  // Did this request arrive back from a portal round trip?
+  const returned = request.nextUrl.searchParams.has(SSO_MARKER);
+
+  if (authenticated) {
+    // Drop the marker, so it does not stick to every deep link that was ever
+    // reached by way of the portal.
+    if (returned) {
+      const clean = request.nextUrl.clone();
+      clean.searchParams.delete(SSO_MARKER);
+      return NextResponse.redirect(clean);
+    }
+    return NextResponse.next();
+  }
 
   // An unauthenticated XHR should get a status its caller can act on, not an
-  // HTML login page parsed as JSON.
+  // HTML login page parsed as JSON -- and never a cross-origin redirect.
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "Non authentifié" }, { status: 401 });
   }
 
+  // Normal path: hand the visitor to the portal, which owns the login form.
+  //
+  // Unless we have already been there. Coming back from the portal still
+  // anonymous means the hand-off is broken -- almost always PORTAL_AUTH_SECRET
+  // not matching the portal's AUTH_SECRET. Bouncing again would loop forever,
+  // so fall through to the local login, which still works.
+  if (portalSsoEnabled() && !returned) {
+    return NextResponse.redirect(portalLoginUrl(request.nextUrl));
+  }
+
   const login = new URL("/login", request.url);
   if (pathname !== "/") login.searchParams.set("next", `${pathname}${search}`);
+  if (returned) login.searchParams.set("error", "sso");
   return NextResponse.redirect(login);
 }
 
