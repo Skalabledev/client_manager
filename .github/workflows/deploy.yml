@@ -33,6 +33,11 @@ env:
   REMOTE_ROOT: /srv/client-manager
   API_PORT: "3010"
   WEB_PORT: "3011"
+  # Cargo fetches git dependencies with its own bundled libgit2, which does
+  # not read `url.<base>.insteadOf` — only the git CLI does. Without this the
+  # rewrite below is silently ignored and the private BH-World crates fail
+  # with "attempted ssh-agent authentication, but no usernames succeeded".
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   deploy:
