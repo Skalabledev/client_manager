@@ -5,6 +5,7 @@ import {
   Building2,
   KanbanSquare,
   LayoutDashboard,
+  LogOut,
   Settings,
 } from "lucide-react";
 import Link from "next/link";
@@ -56,9 +57,20 @@ export function Sidebar() {
         })}
       </nav>
 
-      <p className="px-5 py-4 text-[11px] leading-snug text-muted-foreground">
-        API locale sur :3000
-      </p>
+      <div className="px-3 pt-2 pb-4">
+        <button
+          type="button"
+          onClick={async () => {
+            await fetch("/auth/logout", { method: "POST" });
+            // Full reload so the proxy sees the cleared cookie.
+            window.location.href = "/login";
+          }}
+          className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+        >
+          <LogOut className="size-4 shrink-0" />
+          Se déconnecter
+        </button>
+      </div>
     </aside>
   );
 }

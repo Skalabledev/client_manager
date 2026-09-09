@@ -24,6 +24,10 @@ Environment=NODE_ENV=production
 Environment=PORT=3011
 Environment=HOSTNAME=127.0.0.1
 
+# SESSION_SECRET and APP_PASSWORD_HASH. Deliberately a different file from the
+# API's: the dashboard has no business holding database credentials.
+EnvironmentFile=/srv/client-manager/shared/web-env
+
 ExecStart=/usr/bin/node server.js
 
 KillSignal=SIGTERM

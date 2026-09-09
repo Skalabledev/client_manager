@@ -156,6 +156,9 @@ jobs:
 
           cp deploy/remote-deploy.sh release/bin/
           cp dev-setup/schema.sql dev-setup/seed.sql release/bin/
+          # Ships with the release so deploy/set-password.sh works on a server
+          # that has no repository checkout.
+          cp web/scripts/hash-password.mjs release/bin/
           chmod +x release/bin/remote-deploy.sh release/api/client-manager-api
 
           du -sh release/api release/web
