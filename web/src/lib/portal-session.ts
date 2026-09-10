@@ -36,7 +36,51 @@ export function portalSsoEnabled(): boolean {
   return portalSecret() !== null;
 }
 
-type PortalSession = { user: string; exp: number };
+export type PortalSession = {
+  user: string;
+  exp: number;
+  /** Tool ids this session may reach; see grantsThisTool below. */
+  tools?: string[];
+};
+
+/**
+ * Which tool this deployment is, in the portal's catalogue. Overridable so a
+ * staging copy can answer for the same id without a code change.
+ */
+export function portalToolId(): string {
+  return process.env.PORTAL_TOOL_ID?.trim() || "clients";
+}
+
+/**
+ * Does this session grant access to *this* dashboard?
+ *
+ * An ABSENT `tools` claim means the token predates per-user grants, and is
+ * treated as "no opinion, allow". That is what lets the portal and the tools be
+ * deployed in any order without locking out everyone holding a live session.
+ * An EMPTY array is not the same thing: it is an explicit grant of nothing.
+ */
+export function grantsThisTool(session: PortalSession | null): boolean {
+  if (!session) return false;
+  if (!Array.isArray(session.tools)) return true;
+  return session.tools.includes(portalToolId());
+}
+
+/**
+ * Where to send someone who is signed in but not entitled to this tool.
+ *
+ * The portal launcher, not its login page: they are not short of a session, and
+ * bouncing them to the login would send them straight back here in a loop. The
+ * launcher shows what they *can* open, and says why they were turned away.
+ */
+export function portalDeniedUrl(): string {
+  const loginUrl =
+    process.env.PORTAL_LOGIN_URL || "https://saas.skalable.fr/login";
+  const url = new URL(loginUrl);
+  url.pathname = "/";
+  url.search = "";
+  url.searchParams.set("denied", portalToolId());
+  return url.toString();
+}
 
 export function verifyPortalSession(
   token: string | undefined,

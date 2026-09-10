@@ -172,8 +172,13 @@ else
     echo "# portal returns visitors to. Configured rather than read off the"
     echo "# request: behind nginx the scheme is only a header, and an http://"
     echo "# return URL is refused by the portal's origin allowlist."
+    echo "#"
+    echo "# PORTAL_TOOL_ID is this dashboard's id in the portal's catalogue."
+    echo "# It is what a per-user grant is checked against, so it has to match"
+    echo "# the id in the portal's lib/tools.ts."
     echo "PORTAL_AUTH_SECRET="
     echo "PORTAL_LOGIN_URL=https://saas.skalable.fr/login"
+    echo "PORTAL_TOOL_ID=clients"
     echo "APP_ORIGIN=https://${DOMAIN}"
   } | sudo tee "$WEB_ENV" >/dev/null
   sudo chown "${APP_USER}:${APP_USER}" "$WEB_ENV"
