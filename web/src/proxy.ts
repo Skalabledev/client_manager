@@ -1,6 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
 import {
+  grantsThisTool,
   PORTAL_SESSION_COOKIE,
+  portalDeniedUrl,
   portalLoginUrl,
   portalSsoEnabled,
   SSO_MARKER,
@@ -45,11 +47,15 @@ export function proxy(request: NextRequest) {
     authenticated = false;
   }
 
-  if (!authenticated) {
-    authenticated =
-      verifyPortalSession(request.cookies.get(PORTAL_SESSION_COOKIE)?.value) !==
-      null;
-  }
+  // A portal session is only good here if it also *grants* this tool. That
+  // check has to live at the tool: the portal filtering its launcher decides
+  // what is drawn, and anyone can type this hostname instead.
+  const portal = verifyPortalSession(
+    request.cookies.get(PORTAL_SESSION_COOKIE)?.value,
+  );
+  const granted = grantsThisTool(portal);
+
+  if (!authenticated) authenticated = granted;
 
   // Did this request arrive back from a portal round trip?
   const returned = request.nextUrl.searchParams.has(SSO_MARKER);
@@ -63,6 +69,20 @@ export function proxy(request: NextRequest) {
       return NextResponse.redirect(clean);
     }
     return NextResponse.next();
+  }
+
+  // Signed in at the portal, but not entitled to this dashboard. This is a
+  // different answer from "not signed in", and it matters: sending them to the
+  // portal's login would find a perfectly good session and send them straight
+  // back, forever. Send them to the launcher, which shows what they can open.
+  if (portal && !granted) {
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: "Accès non autorisé" },
+        { status: 403 },
+      );
+    }
+    return NextResponse.redirect(portalDeniedUrl());
   }
 
   // An unauthenticated XHR should get a status its caller can act on, not an
