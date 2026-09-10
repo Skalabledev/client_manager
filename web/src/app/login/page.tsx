@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { Logo } from "@/components/brand/logo";
+import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -111,6 +112,12 @@ export default function LoginPage() {
             {busy ? "Connexion…" : "Se connecter"}
           </Button>
         </form>
+
+        {/* The sidebar carries the switch everywhere else; this is the one
+            screen without a sidebar, so the choice has to live here too. */}
+        <div className="mt-8 border-t border-border pt-4">
+          <ThemeToggle />
+        </div>
       </div>
     </main>
   );
