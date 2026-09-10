@@ -27,6 +27,10 @@ import { isValidSessionToken, SESSION_COOKIE } from "@/lib/session";
 
 const PUBLIC_PATHS = ["/login", "/auth/login", "/auth/logout"];
 
+// Prefixes only ever called from JavaScript, never navigated to. They get a
+// JSON status instead of a redirect to the login page.
+const XHR_PREFIXES = ["/api/", "/mailbox/"];
+
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
@@ -35,6 +39,8 @@ export function proxy(request: NextRequest) {
   ) {
     return NextResponse.next();
   }
+
+  const isXhr = XHR_PREFIXES.some((p) => pathname.startsWith(p));
 
   let authenticated = false;
   try {
@@ -76,7 +82,7 @@ export function proxy(request: NextRequest) {
   // portal's login would find a perfectly good session and send them straight
   // back, forever. Send them to the launcher, which shows what they can open.
   if (portal && !granted) {
-    if (pathname.startsWith("/api/")) {
+    if (isXhr) {
       return NextResponse.json(
         { error: "Accès non autorisé" },
         { status: 403 },
@@ -87,7 +93,7 @@ export function proxy(request: NextRequest) {
 
   // An unauthenticated XHR should get a status its caller can act on, not an
   // HTML login page parsed as JSON -- and never a cross-origin redirect.
-  if (pathname.startsWith("/api/")) {
+  if (isXhr) {
     return NextResponse.json({ error: "Non authentifié" }, { status: 401 });
   }
 

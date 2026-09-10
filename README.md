@@ -81,7 +81,7 @@ no migrations, and the generated SQL will fail against a stale table.
 | `dev-setup/docker-compose.yml` | Local postgres on `:5436`. |
 | `web/` | Next.js dashboard. The only hand-written application code. |
 | `dev.sh` | Start / stop / reset / test the whole stack. |
-| `deploy/` | Server provisioning, systemd units, nginx site, release script. |
+| `deploy/` | Server provisioning, systemd units, nginx site, release script, `set-password.sh` / `set-mail.sh`. |
 | `.github/workflows/deploy.yml` | Builds both halves and ships them to the VPS. |
 | `DEPLOYMENT.md` | How the deploy works, and what to set up once. |
 | `scripts/smoke.sh` | Asserts a status code for all 41 routes plus `/app` and a 404 case. |
@@ -226,7 +226,8 @@ curl 'localhost:3000/clients?limit=20&offset=0&deleted=0'
 `web/` is a Next.js app in French. Screens: **Tableau de bord** (rappels du
 jour, pipeline, activité récente, clients à relancer), **Clients** (list with
 search and filters), **fiche client** (aperçu / historique / contacts /
-rappels), **Pipeline** (kanban, drag to move), **Rappels**, **Réglages**.
+rappels), **Pipeline** (kanban, drag to move), **Rappels**, **Messagerie**
+(the `contact@skalable.fr` inbox — read, reply, send), **Réglages**.
 
 The browser never talks to `:3000` directly. The generated axum server sends
 no CORS headers, so `web/next.config.ts` rewrites `/api/*` to it and every
@@ -265,6 +266,54 @@ Two smaller consequences: `GET /clients/:client_id/tags` returns join rows
 (`{client_id, tag_id}`), so the client resolves names against `/tags`; and
 `deleted=0` is a filter the caller must remember to pass — nothing enforces
 it, so a list route called without it will include archived clients.
+
+### The mailbox
+
+**Messagerie** reads and sends `contact@skalable.fr` — a real mailbox at OVH,
+reached over IMAP and SMTP the way any mail client would, not through a
+provider API. Nothing about it touches the Trust backend: the whole thing is
+`web/src/lib/mail.ts` (server-only: `imapflow`, `nodemailer`, `mailparser`)
+behind five route handlers under `/mailbox/*`, and the components in
+`web/src/components/mail/`.
+
+`/mailbox/*` rather than `/api/*` because that prefix is rewritten wholesale
+to the Trust API; the auth proxy gates it like any page and answers XHRs with
+a JSON 401.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/mailbox/folders` | folders with unread counts, plus the address |
+| `GET` | `/mailbox/messages` | `?folder&offset` — 50 envelopes, newest first |
+| `GET` | `/mailbox/messages/:uid` | `?folder` — parsed message; marks it read |
+| `PATCH` | `/mailbox/messages/:uid` | `{ folder, seen }` |
+| `GET` | `/mailbox/messages/:uid/attachments/:index` | `?folder` — always a download |
+| `POST` | `/mailbox/send` | `{ to, cc, bcc, subject, text, inReplyTo, references }` |
+
+Things worth knowing:
+
+- **One IMAP session per request**, opened and closed. OVH drops idle
+  connections, and a pooled socket that looks open is a worse failure than a
+  slower request. Lists poll every minute.
+- **Sent mail is copied to the Sent folder over IMAP** after SMTP accepts
+  it — SMTP alone leaves no trace. The copy is best-effort (`filed: false`
+  in the response) so a failure there never makes you send twice.
+- **HTML bodies render in a sandboxed iframe** with a per-render CSP nonce:
+  no scripts but our own height reporter, no remote images until you click
+  « Afficher les images » (that is what a tracking pixel needs), inline
+  `cid:` images embedded server-side as data URIs. Attachments are served
+  `Content-Disposition: attachment`, never inline, so an HTML attachment
+  cannot run in the dashboard's origin.
+- **CRM hooks.** A contact's address on the fiche client opens the composer
+  instead of `mailto:`, and the sent mail lands in that client's history as a
+  `kind: "email", source: "mailbox"` entry; a received mail can be filed to
+  a client with « Enregistrer dans l'historique », which pre-selects the
+  contact whose address matches the sender. `external_ref` holds the
+  Message-ID in both cases.
+
+Configuration is two environment variables, `MAIL_ADDRESS` and
+`MAIL_PASSWORD` (`web/.env.local` locally, `shared/web-env` on the server —
+see [DEPLOYMENT.md](DEPLOYMENT.md) section 8). Unset, the screen explains
+what to add and everything else is unaffected.
 
 ## Deliberate gaps
 

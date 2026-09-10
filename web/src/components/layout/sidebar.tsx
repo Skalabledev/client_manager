@@ -6,6 +6,7 @@ import {
   KanbanSquare,
   LayoutDashboard,
   LogOut,
+  Mail,
   Settings,
 } from "lucide-react";
 import Link from "next/link";
@@ -20,6 +21,7 @@ const NAV = [
   { href: "/clients", label: "Clients", icon: Building2 },
   { href: "/pipeline", label: "Pipeline", icon: KanbanSquare },
   { href: "/rappels", label: "Rappels", icon: Bell },
+  { href: "/messagerie", label: "Messagerie", icon: Mail },
   { href: "/reglages", label: "Réglages", icon: Settings },
 ];
 

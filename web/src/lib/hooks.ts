@@ -3,6 +3,7 @@
 import useSWR, { mutate as globalMutate } from "swr";
 import { api } from "./api";
 import { settingValue } from "./derive";
+import { MailboxError, mailbox } from "./mailbox";
 
 // Cache keys are plain strings so any mutation can invalidate exactly what it
 // touched. Trust gives each entity its own database with no cascade, so a
@@ -20,6 +21,9 @@ export const K = {
   clientTimeline: (id: number) => `client:${id}:timeline`,
   clientReminders: (id: number) => `client:${id}:reminders`,
   clientTags: (id: number) => `client:${id}:tags`,
+  mailFolders: "mail:folders",
+  mailPage: (folder: string, offset: number) => `mail:${folder}:${offset}`,
+  mailMessage: (folder: string, uid: number) => `mail:${folder}:msg:${uid}`,
 } as const;
 
 export const useStages = () => useSWR(K.stages, api.stages.list);
@@ -45,6 +49,36 @@ export const useClientReminders = (id: number) =>
 
 export const useClientTags = (id: number) =>
   useSWR(id ? K.clientTags(id) : null, () => api.tags.forClient(id));
+
+// The mailbox is remote and slow-ish (one IMAP session per call), so the
+// list polls once a minute rather than on every focus, and a "not
+// configured" answer is final — retrying it would only spam the log.
+const MAIL_SWR = {
+  refreshInterval: 60_000,
+  revalidateOnFocus: false,
+  shouldRetryOnError: (error: unknown) =>
+    !(error instanceof MailboxError && !error.configured),
+};
+
+export const useMailFolders = () =>
+  useSWR(K.mailFolders, mailbox.folders, MAIL_SWR);
+
+export const useMailPage = (folder: string, offset: number) =>
+  useSWR(K.mailPage(folder, offset), () => mailbox.list(folder, offset), {
+    ...MAIL_SWR,
+    keepPreviousData: true,
+  });
+
+export const useMailMessage = (folder: string, uid: number | null) =>
+  useSWR(
+    uid ? K.mailMessage(folder, uid) : null,
+    () => mailbox.get(folder, uid as number),
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  );
+
+/** After a send, a flag change, or a folder switch: every mail view. */
+export const revalidateMail = () =>
+  globalMutate((key) => typeof key === "string" && key.startsWith("mail:"));
 
 /** The "clients à relancer" threshold, stored in app_settings. */
 export function useRelanceThreshold() {
