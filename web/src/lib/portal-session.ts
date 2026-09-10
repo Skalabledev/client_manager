@@ -120,24 +120,58 @@ export function verifyPortalSession(
 }
 
 /**
- * Where to send an anonymous visitor, and how to get them back here.
+ * The URL a portal round trip should come back to, for a path on this site.
  *
- * The return origin is configured rather than read off the request: behind
- * nginx the proxied scheme is a header, and guessing http:// would produce a
- * return URL the portal refuses (its allowlist compares whole origins). One
- * env var beats a subtle, silent downgrade.
+ * The origin is configured rather than read off the request: behind nginx the
+ * proxied scheme is a header, and guessing http:// would produce a return URL
+ * the portal refuses (its allowlist compares whole origins). One env var beats
+ * a subtle, silent downgrade. Null when APP_ORIGIN is unset and there is no
+ * request URL to fall back on.
  */
-export function portalLoginUrl(requestUrl: URL): string {
-  const loginUrl =
-    process.env.PORTAL_LOGIN_URL || "https://saas.skalable.fr/login";
+function portalReturnUrl(pathAndSearch: string, requestUrl?: URL): URL | null {
   const origin = process.env.APP_ORIGIN;
-
-  const back = origin
-    ? new URL(`${requestUrl.pathname}${requestUrl.search}`, origin)
-    : new URL(requestUrl);
+  let back: URL;
+  if (origin) back = new URL(pathAndSearch, origin);
+  else if (requestUrl) back = new URL(requestUrl);
+  else return null;
   back.searchParams.set(SSO_MARKER, "1");
+  return back;
+}
 
-  const url = new URL(loginUrl);
+function portalLoginBase(): string {
+  return process.env.PORTAL_LOGIN_URL || "https://saas.skalable.fr/login";
+}
+
+/** Where to send an anonymous visitor, and how to get them back here. */
+export function portalLoginUrl(requestUrl: URL): string {
+  const back = portalReturnUrl(
+    `${requestUrl.pathname}${requestUrl.search}`,
+    requestUrl,
+  ) as URL;
+
+  const url = new URL(portalLoginBase());
+  url.searchParams.set("next", back.toString());
+  return url.toString();
+}
+
+/**
+ * The portal's "Sign in with Google" entry point, aimed back at `next` here.
+ *
+ * The Google client, its secret and the allowlist all live on the portal; this
+ * site never sees any of them. What comes back is the portal's own session,
+ * which the proxy already accepts -- so this is only worth offering when that
+ * acceptance is switched on, and only when APP_ORIGIN can name a return URL
+ * the portal's allowlist will pass. Null otherwise, and no button renders.
+ */
+export function portalGoogleUrl(next: string): string | null {
+  if (!portalSsoEnabled()) return null;
+
+  // Same rule as the form's own redirect: a path on this site, nothing else.
+  const path = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  const back = portalReturnUrl(path);
+  if (!back) return null;
+
+  const url = new URL("/auth/google", portalLoginBase());
   url.searchParams.set("next", back.toString());
   return url.toString();
 }
