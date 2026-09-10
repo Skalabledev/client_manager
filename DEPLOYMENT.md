@@ -169,13 +169,32 @@ the value passes through a systemd `EnvironmentFile` and a `.env`, and `$` is
 read there as variable interpolation — which truncates the hash and makes
 every correct password fail.
 
-### It is still one shared password
+### The portal, and "Continuer avec Google"
+
+The normal way in is the Skalable portal (saas.skalable.fr): anonymous
+visitors are sent there, and the proxy accepts the session it mints when
+`PORTAL_AUTH_SECRET` matches the portal's `AUTH_SECRET`. The local `/login`
+is the break-glass.
+
+That page also offers **Continuer avec Google** — but only when
+`PORTAL_AUTH_SECRET` and `APP_ORIGIN` are both set. The button does not run an
+OAuth flow here: it links straight to the portal's `/auth/google`, aimed back
+at this site, and what returns is the portal's own session — with the same
+tool grants a password sign-in there would carry. So the Google client, its
+secret and the "which Google account is which user" mapping all live on the
+portal (`saas_portal`, README "Sign in with Google"), and this app holds
+nothing Google-related. Without those two variables the resulting cookie would not be
+accepted here, or the return URL would fail the portal's origin allowlist, so
+the button is simply not rendered rather than offered and broken.
+
+### The password is still one shared password
 
 There is no per-user identity, no audit trail, and no way to revoke one
 person's access without changing everyone's. That is proportionate for a
 single-operator back office holding your own client list; it would not be for
-a team. Trust can generate real per-route authorization (`auth {}` against a
-permission table) when that day comes.
+a team. The Google path is the one that names a person; Trust can generate
+real per-route authorization (`auth {}` against a permission table) when the
+day comes to act on that.
 
 ## 4. Rollback
 
