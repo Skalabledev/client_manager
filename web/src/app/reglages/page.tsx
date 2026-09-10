@@ -8,7 +8,13 @@ import { EmptyState, ErrorState, LoadingRows } from "@/components/common";
 import { NumberField } from "@/components/form";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -30,23 +36,24 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Configuration"
         title="Réglages"
         subtitle="Étapes du pipeline, étiquettes et paramètres du tableau de bord."
       />
 
-      <div className="max-w-3xl space-y-6 px-8 py-6">
+      <div className="max-w-3xl space-y-8 px-8 py-6">
         {settings.error ? <ErrorState error={settings.error} /> : null}
 
         <RelanceCard settings={settings.data} loading={settings.isLoading} />
 
-        <Card>
+        <Card size="sm">
           <CardHeader>
-            <CardTitle className="text-base">Étapes du pipeline</CardTitle>
-            <p className="text-xs text-muted-foreground">
+            <CardTitle>Étapes du pipeline</CardTitle>
+            <CardDescription>
               L&apos;ordre d&apos;affichage suit la position. Les indicateurs «
               gagné » et « perdu » servent au calcul du pipeline — ne vous fiez
               pas au nom de l&apos;étape.
-            </p>
+            </CardDescription>
           </CardHeader>
           <CardContent>
             {stages.isLoading ? (
@@ -54,7 +61,7 @@ export default function SettingsPage() {
             ) : (
               <Table>
                 <TableHeader>
-                  <TableRow>
+                  <TableRow className="hover:bg-transparent">
                     <TableHead>Nom</TableHead>
                     <TableHead className="w-24">Position</TableHead>
                     <TableHead className="w-20">Gagné</TableHead>
@@ -69,12 +76,22 @@ export default function SettingsPage() {
                         <TableCell className="font-medium">
                           {stage.name}
                         </TableCell>
-                        <TableCell className="tnum">{stage.position}</TableCell>
-                        <TableCell>
-                          {stage.is_won === 1 ? "Oui" : "—"}
+                        <TableCell className="tnum font-mono text-[12px] text-muted-foreground">
+                          {stage.position}
                         </TableCell>
-                        <TableCell>
-                          {stage.is_lost === 1 ? "Oui" : "—"}
+                        <TableCell className="font-mono text-[11px] tracking-[0.08em] uppercase">
+                          {stage.is_won === 1 ? (
+                            <span className="text-success">Oui</span>
+                          ) : (
+                            <span className="text-subtle">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px] tracking-[0.08em] uppercase">
+                          {stage.is_lost === 1 ? (
+                            <span className="text-destructive">Oui</span>
+                          ) : (
+                            <span className="text-subtle">—</span>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -130,13 +147,13 @@ function RelanceCard({
   };
 
   return (
-    <Card>
+    <Card size="sm">
       <CardHeader>
-        <CardTitle className="text-base">Seuil de relance</CardTitle>
-        <p className="text-xs text-muted-foreground">
+        <CardTitle>Seuil de relance</CardTitle>
+        <CardDescription>
           Un client sans activité depuis ce nombre de jours apparaît dans «
           Clients à relancer » sur le tableau de bord.
-        </p>
+        </CardDescription>
       </CardHeader>
       <CardContent>
         {loading ? (
@@ -149,8 +166,8 @@ function RelanceCard({
               onChange={setDays}
               className="w-32"
             />
-            <Button onClick={save} disabled={busy} size="sm">
-              <Save className="size-4" />
+            <Button onClick={save} disabled={busy}>
+              <Save />
               Enregistrer
             </Button>
           </div>
@@ -199,12 +216,15 @@ function TagsCard({
   };
 
   return (
-    <Card>
+    <Card size="sm">
       <CardHeader>
-        <CardTitle className="text-base">Étiquettes</CardTitle>
+        <CardTitle>Étiquettes</CardTitle>
+        <CardDescription>
+          Des mots-clés libres pour regrouper les clients.
+        </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex items-end gap-2">
+      <CardContent className="space-y-5">
+        <div className="flex items-stretch gap-2">
           <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -213,8 +233,8 @@ function TagsCard({
             }}
             placeholder="Restauration, Grand compte…"
           />
-          <Button onClick={add} disabled={busy || !name.trim()} size="sm">
-            <Plus className="size-4" />
+          <Button onClick={add} disabled={busy || !name.trim()}>
+            <Plus />
             Ajouter
           </Button>
         </div>
@@ -226,19 +246,21 @@ function TagsCard({
         ) : (
           <ul className="flex flex-wrap gap-2">
             {(tags ?? []).map((tag) => (
+              // A chip, not a pill: the inset ring and fill ladder of a
+              // ghost button, with the label as mono chrome.
               <li
                 key={tag.id}
-                className="flex items-center gap-1.5 rounded-full border bg-card py-1 pr-1.5 pl-3 text-sm"
+                className="flex items-center gap-2 bg-[var(--fill-1)] py-1.5 pr-1.5 pl-3 font-mono text-[11px] tracking-[0.08em] uppercase shadow-[inset_0_0_0_1px_var(--input)]"
               >
                 {tag.name}
                 <button
                   type="button"
                   onClick={() => remove(tag.id)}
                   disabled={busy}
-                  className="rounded-full p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  className="p-1 text-subtle transition-colors duration-200 outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-50"
                   aria-label={`Supprimer ${tag.name}`}
                 >
-                  <Trash2 className="size-3.5" />
+                  <Trash2 className="size-3" />
                 </button>
               </li>
             ))}

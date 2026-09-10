@@ -9,9 +9,10 @@ import {
   EmptyState,
   ErrorState,
   LoadingRows,
+  Panel,
   StateBadge,
 } from "@/components/common";
-import { SelectField } from "@/components/form";
+import { Field, SelectField } from "@/components/form";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -68,6 +69,7 @@ export default function ClientsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Portefeuille"
         title="Clients"
         subtitle={
           clients.data
@@ -77,8 +79,8 @@ export default function ClientsPage() {
         actions={
           <ClientDialog
             trigger={
-              <Button>
-                <Plus className="size-4" />
+              <Button size="sm">
+                <Plus />
                 Nouveau client
               </Button>
             }
@@ -91,16 +93,18 @@ export default function ClientsPage() {
           <ErrorState error={clients.error} />
         ) : (
           <>
-            <div className="mb-4 flex flex-wrap items-end gap-3">
-              <div className="relative min-w-64 flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Rechercher un client…"
-                  className="pl-9"
-                />
-              </div>
+            <div className="mb-6 flex flex-wrap items-end gap-3">
+              <Field label="Recherche" className="min-w-64 flex-1">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-3.5 size-3.5 -translate-y-1/2 text-subtle" />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Nom, raison sociale, secteur…"
+                    className="pl-10"
+                  />
+                </div>
+              </Field>
               <SelectField
                 label="Statut"
                 value={state}
@@ -140,10 +144,10 @@ export default function ClientsPage() {
                 }
               />
             ) : (
-              <div className="rounded-lg border">
+              <Panel>
                 <Table>
                   <TableHeader>
-                    <TableRow>
+                    <TableRow className="hover:bg-transparent">
                       <TableHead>Nom</TableHead>
                       <TableHead>Étape</TableHead>
                       <TableHead>Statut</TableHead>
@@ -159,12 +163,12 @@ export default function ClientsPage() {
                         <TableCell>
                           <Link
                             href={`/clients/${client.id}`}
-                            className="font-medium hover:text-primary"
+                            className="font-medium transition-colors duration-200 hover:text-accent-tx"
                           >
                             {client.name}
                           </Link>
                           {client.kind === "individual" ? (
-                            <span className="ml-2 text-xs text-muted-foreground">
+                            <span className="ml-2 font-mono text-[10px] tracking-[0.12em] text-subtle uppercase">
                               particulier
                             </span>
                           ) : null}
@@ -178,7 +182,7 @@ export default function ClientsPage() {
                         <TableCell className="text-muted-foreground">
                           {client.sector || "—"}
                         </TableCell>
-                        <TableCell className="tnum text-right text-muted-foreground">
+                        <TableCell className="tnum text-right font-mono text-[12px] text-muted-foreground">
                           {formatDate(
                             lastActivity.get(client.id) ?? client.created_at,
                           )}
@@ -187,7 +191,7 @@ export default function ClientsPage() {
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+              </Panel>
             )}
           </>
         )}

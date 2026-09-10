@@ -58,13 +58,11 @@ export function ReminderRow({
     );
 
   return (
-    <li className="flex items-center gap-3 py-2.5">
+    <li className="flex items-center gap-4 py-3">
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{reminder.title}</p>
-        <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          <span
-            className={cn("tnum", overdue && "font-medium text-destructive")}
-          >
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[10.5px] tracking-[0.06em] text-subtle">
+          <span className={cn("tnum", overdue && "text-destructive")}>
             {formatDate(due)} · {formatRelativeDays(due)}
           </span>
           {showClient && client ? (
@@ -72,7 +70,7 @@ export function ReminderRow({
               <span aria-hidden>·</span>
               <Link
                 href={`/clients/${client.id}`}
-                className="hover:text-foreground"
+                className="font-sans text-xs tracking-normal text-muted-foreground transition-colors duration-200 hover:text-accent-tx"
               >
                 {client.name}
               </Link>
@@ -81,31 +79,33 @@ export function ReminderRow({
           {reminder.state === "snoozed" ? (
             <>
               <span aria-hidden>·</span>
-              <span>reporté</span>
+              <span className="uppercase">reporté</span>
             </>
           ) : null}
         </p>
       </div>
 
       {reminder.state !== "done" ? (
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             variant="ghost"
-            size="sm"
+            size="icon-sm"
             disabled={busy}
             onClick={snooze}
             title="Reporter d'une semaine"
+            aria-label="Reporter d'une semaine"
           >
-            <Clock className="size-4" />
+            <Clock />
           </Button>
           <Button
             variant="ghost"
-            size="sm"
+            size="icon-sm"
             disabled={busy}
             onClick={complete}
             title="Marquer comme fait"
+            aria-label="Marquer comme fait"
           >
-            <Check className="size-4" />
+            <Check />
           </Button>
         </div>
       ) : null}

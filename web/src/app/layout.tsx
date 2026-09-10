@@ -6,6 +6,7 @@ import {
 } from "next/font/google";
 
 import { AppShell } from "@/components/layout/app-shell";
+import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { cn } from "@/lib/utils";
 
@@ -35,10 +36,14 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="fr">
+    // next-themes writes the theme class onto <html> before hydration, which
+    // React would otherwise flag as a mismatch.
+    <html lang="fr" suppressHydrationWarning>
       <body className={cn(sans.variable, heading.variable, mono.variable)}>
-        <AppShell>{children}</AppShell>
-        <Toaster position="bottom-right" />
+        <ThemeProvider>
+          <AppShell>{children}</AppShell>
+          <Toaster position="bottom-right" />
+        </ThemeProvider>
       </body>
     </html>
   );
