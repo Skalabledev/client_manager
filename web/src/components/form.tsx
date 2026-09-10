@@ -27,10 +27,8 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className={cn("space-y-1.5", className)}>
-      <Label className="text-xs font-medium text-muted-foreground">
-        {label}
-      </Label>
+    <div className={cn("flex flex-col gap-2", className)}>
+      <Label>{label}</Label>
       {children}
       {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
@@ -142,7 +140,7 @@ export function SelectField({
         value={value}
         onValueChange={(next) => onChange(String(next ?? ""))}
       >
-        <SelectTrigger className="w-full" size="sm">
+        <SelectTrigger className="w-full">
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>

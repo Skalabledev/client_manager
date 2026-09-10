@@ -20,8 +20,10 @@ import { TimelineComposer } from "@/components/clients/timeline-composer";
 import {
   EmptyState,
   ErrorState,
+  Eyebrow,
   KindBadge,
   LoadingRows,
+  Panel,
   StateBadge,
 } from "@/components/common";
 import { SelectField } from "@/components/form";
@@ -132,34 +134,46 @@ export default function ClientDetailPage() {
   return (
     <>
       <PageHeader
-        title={c.name}
-        subtitle={
-          <span className="flex flex-wrap items-center gap-2">
-            <StateBadge state={c.state} />
-            <span>·</span>
+        eyebrow={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Link
+              href="/clients"
+              className="inline-flex items-center gap-1 transition-colors duration-200 hover:text-accent-tx"
+            >
+              <ArrowLeft className="size-3" />
+              Clients
+            </Link>
+            <span aria-hidden>/</span>
             <span>{c.kind === "company" ? "Entreprise" : "Particulier"}</span>
             {c.sector ? (
               <>
-                <span>·</span>
+                <span aria-hidden>·</span>
                 <span>{c.sector}</span>
               </>
             ) : null}
             {c.deleted === 1 ? (
-              <span className="font-medium text-destructive">· archivé</span>
+              <span className="text-destructive">· archivé</span>
             ) : null}
           </span>
         }
+        title={c.name}
+        subtitle={<StateBadge state={c.state} />}
         actions={
           <>
-            <Button variant="ghost" render={<Link href="/clients" />}>
-              <ArrowLeft className="size-4" />
-              Clients
-            </Button>
+            <ReminderDialog
+              clientId={c.id}
+              trigger={
+                <Button variant="outline" size="sm">
+                  <Plus />
+                  Rappel
+                </Button>
+              }
+            />
             <ClientDialog
               client={c}
               trigger={
-                <Button variant="outline">
-                  <Pencil className="size-4" />
+                <Button size="sm">
+                  <Pencil />
                   Modifier
                 </Button>
               }
@@ -169,7 +183,7 @@ export default function ClientDetailPage() {
       />
 
       <div className="px-8 py-6">
-        <div className="mb-6 flex flex-wrap items-end gap-4 rounded-lg border bg-card p-4">
+        <Panel className="mb-6 flex flex-wrap items-end gap-4 p-4">
           <SelectField
             label="Étape du pipeline"
             value={String(c.stage_id)}
@@ -191,15 +205,6 @@ export default function ClientDetailPage() {
             }))}
           />
           <div className="flex-1" />
-          <ReminderDialog
-            clientId={c.id}
-            trigger={
-              <Button variant="outline" size="sm">
-                <Plus className="size-4" />
-                Rappel
-              </Button>
-            }
-          />
           {c.deleted === 0 ? (
             <Button
               variant="ghost"
@@ -208,11 +213,11 @@ export default function ClientDetailPage() {
               disabled={busy}
               className="text-muted-foreground"
             >
-              <Archive className="size-4" />
+              <Archive />
               Archiver
             </Button>
           ) : null}
-        </div>
+        </Panel>
 
         <Tabs defaultValue="apercu">
           <TabsList>
@@ -228,9 +233,9 @@ export default function ClientDetailPage() {
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="apercu" className="pt-4">
+          <TabsContent value="apercu">
             <div className="grid gap-6 lg:grid-cols-2">
-              <dl className="space-y-3 rounded-lg border bg-card p-4 text-sm">
+              <Panel as="dl" className="divide-y px-5 text-sm">
                 <Row label="Étape" value={currentStage?.name ?? "—"} />
                 <Row label="Raison sociale" value={c.legal_name || "—"} />
                 <Row label="SIRET" value={c.siret || "—"} />
@@ -244,7 +249,7 @@ export default function ClientDetailPage() {
                         href={c.website}
                         target="_blank"
                         rel="noreferrer"
-                        className="text-primary hover:underline"
+                        className="text-accent-tx underline-offset-4 hover:underline"
                       >
                         {c.website}
                       </a>
@@ -259,24 +264,22 @@ export default function ClientDetailPage() {
                   label="Dernière modification"
                   value={formatDateTime(c.updated_at)}
                 />
-              </dl>
+              </Panel>
 
-              <div className="rounded-lg border bg-card p-4">
-                <p className="mb-2 text-xs font-medium text-muted-foreground">
-                  Notes
-                </p>
-                <p className="whitespace-pre-wrap text-sm">
+              <Panel className="p-5">
+                <Eyebrow className="mb-3">Notes</Eyebrow>
+                <p className="whitespace-pre-wrap text-sm leading-relaxed">
                   {c.notes || (
                     <span className="text-muted-foreground">
                       Aucune note pour l&apos;instant.
                     </span>
                   )}
                 </p>
-              </div>
+              </Panel>
             </div>
           </TabsContent>
 
-          <TabsContent value="historique" className="space-y-4 pt-4">
+          <TabsContent value="historique" className="space-y-6">
             <TimelineComposer clientId={c.id} contacts={contacts.data ?? []} />
 
             {timeline.isLoading ? (
@@ -287,23 +290,21 @@ export default function ClientDetailPage() {
                 hint="Ajoutez une note, un appel ou un rendez-vous ci-dessus."
               />
             ) : (
-              <ol className="space-y-3">
+              // The ledger: one hairline per entry, the date column in mono.
+              <Panel as="ol" className="divide-y px-5">
                 {entries.map((entry) => (
-                  <li
-                    key={entry.id}
-                    className="flex gap-4 rounded-lg border bg-card p-3"
-                  >
-                    <div className="tnum w-24 shrink-0 text-xs text-muted-foreground">
+                  <li key={entry.id} className="flex gap-5 py-4">
+                    <div className="tnum w-24 shrink-0 pt-0.5 font-mono text-[11px] text-subtle">
                       {formatDate(entry.occurred_at)}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <KindBadge kind={entry.kind} />
                         <span className="text-sm font-medium">
                           {entry.subject || "(sans objet)"}
                         </span>
                         {entry.duration_minutes > 0 ? (
-                          <span className="text-xs text-muted-foreground">
+                          <span className="tnum font-mono text-[10.5px] tracking-[0.08em] text-subtle">
                             {entry.duration_minutes} min
                           </span>
                         ) : null}
@@ -316,17 +317,17 @@ export default function ClientDetailPage() {
                     </div>
                   </li>
                 ))}
-              </ol>
+              </Panel>
             )}
           </TabsContent>
 
-          <TabsContent value="contacts" className="space-y-4 pt-4">
+          <TabsContent value="contacts" className="space-y-4">
             <div className="flex justify-end">
               <ContactDialog
                 clientId={c.id}
                 trigger={
                   <Button size="sm">
-                    <Plus className="size-4" />
+                    <Plus />
                     Nouveau contact
                   </Button>
                 }
@@ -338,45 +339,47 @@ export default function ClientDetailPage() {
             ) : (contacts.data ?? []).length === 0 ? (
               <EmptyState title="Aucun contact" />
             ) : (
-              <ul className="grid gap-3 sm:grid-cols-2">
+              <ul className="hairline-grid sm:grid-cols-2">
                 {(contacts.data ?? [])
                   .sort((a, b) => b.is_primary - a.is_primary)
                   .map((contact) => (
-                    <li
-                      key={contact.id}
-                      className="rounded-lg border bg-card p-4"
-                    >
+                    <li key={contact.id} className="bg-card p-5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="flex items-center gap-1.5 font-medium">
+                          <p className="flex items-center gap-2 font-heading text-[15px] font-bold tracking-tight">
                             {`${contact.first_name} ${contact.last_name}`.trim() ||
                               "Sans nom"}
                             {contact.is_primary === 1 ? (
-                              <Star className="size-3.5 fill-current text-chart-1" />
+                              <Star
+                                className="size-3 fill-current text-primary"
+                                aria-label="Contact principal"
+                              />
                             ) : null}
                           </p>
                           {contact.role ? (
-                            <p className="text-sm text-muted-foreground">
-                              {contact.role}
-                            </p>
+                            <Eyebrow className="mt-1">{contact.role}</Eyebrow>
                           ) : null}
                         </div>
                         <ContactDialog
                           clientId={c.id}
                           contact={contact}
                           trigger={
-                            <Button variant="ghost" size="sm">
-                              <Pencil className="size-3.5" />
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Modifier le contact"
+                            >
+                              <Pencil />
                             </Button>
                           }
                         />
                       </div>
 
-                      <div className="mt-3 space-y-1 text-sm">
+                      <div className="mt-4 space-y-1.5 text-sm">
                         {contact.email ? (
                           <a
                             href={`mailto:${contact.email}`}
-                            className="flex items-center gap-2 text-muted-foreground hover:text-foreground"
+                            className="flex items-center gap-2 text-muted-foreground transition-colors duration-200 hover:text-accent-tx"
                           >
                             <Mail className="size-3.5" />
                             {contact.email}
@@ -385,7 +388,7 @@ export default function ClientDetailPage() {
                         {contact.phone ? (
                           <a
                             href={`tel:${contact.phone}`}
-                            className="flex items-center gap-2 text-muted-foreground hover:text-foreground"
+                            className="flex items-center gap-2 text-muted-foreground transition-colors duration-200 hover:text-accent-tx"
                           >
                             <Phone className="size-3.5" />
                             {contact.phone}
@@ -398,13 +401,13 @@ export default function ClientDetailPage() {
             )}
           </TabsContent>
 
-          <TabsContent value="rappels" className="space-y-4 pt-4">
+          <TabsContent value="rappels" className="space-y-4">
             <div className="flex justify-end">
               <ReminderDialog
                 clientId={c.id}
                 trigger={
                   <Button size="sm">
-                    <Plus className="size-4" />
+                    <Plus />
                     Nouveau rappel
                   </Button>
                 }
@@ -416,7 +419,7 @@ export default function ClientDetailPage() {
             ) : openReminders.length === 0 ? (
               <EmptyState title="Aucun rappel en cours" />
             ) : (
-              <ul className="divide-y rounded-lg border bg-card px-4">
+              <Panel as="ul" className="divide-y px-4">
                 {openReminders.map((reminder) => (
                   <ReminderRow
                     key={reminder.id}
@@ -424,17 +427,20 @@ export default function ClientDetailPage() {
                     showClient={false}
                   />
                 ))}
-              </ul>
+              </Panel>
             )}
 
             {doneReminders.length > 0 ? (
-              <details className="text-sm">
-                <summary className="cursor-pointer text-muted-foreground">
+              <details className="group/done pt-2">
+                <summary className="cursor-pointer list-none font-mono text-[10.5px] tracking-[0.16em] text-subtle uppercase transition-colors duration-200 hover:text-foreground">
+                  <span className="mr-2 inline-block transition-transform duration-200 ease-[var(--ease)] group-open/done:rotate-90">
+                    ›
+                  </span>
                   {doneReminders.length} rappel
                   {doneReminders.length > 1 ? "s" : ""} terminé
                   {doneReminders.length > 1 ? "s" : ""}
                 </summary>
-                <ul className="mt-2 divide-y rounded-lg border bg-card px-4">
+                <Panel as="ul" className="mt-3 divide-y px-4 opacity-70">
                   {doneReminders.map((reminder) => (
                     <ReminderRow
                       key={reminder.id}
@@ -442,7 +448,7 @@ export default function ClientDetailPage() {
                       showClient={false}
                     />
                   ))}
-                </ul>
+                </Panel>
               </details>
             ) : null}
           </TabsContent>
@@ -454,8 +460,10 @@ export default function ClientDetailPage() {
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="flex justify-between gap-4">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+    <div className="flex items-baseline justify-between gap-4 py-2.5">
+      <dt className="shrink-0 font-mono text-[10.5px] tracking-[0.16em] text-subtle uppercase">
+        {label}
+      </dt>
       <dd className="min-w-0 text-right">{value}</dd>
     </div>
   );

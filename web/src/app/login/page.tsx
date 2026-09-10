@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 
+import { Logo } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 /**
  * Deliberately does not use useSearchParams: that forces a Suspense boundary,
@@ -11,14 +13,6 @@ import { Input } from "@/components/ui/input";
  * a blank page until hydration. The `next` parameter is read from
  * window.location at submit time instead, when it is actually needed.
  */
-// Four ascending bars in a 26px box; only the last is violet, and it glows.
-const LOGO_BARS = [
-  { height: "36%", lead: false },
-  { height: "58%", lead: false },
-  { height: "78%", lead: false },
-  { height: "100%", lead: true },
-];
-
 export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -72,28 +66,7 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen items-center justify-center px-5">
       <div className="w-full max-w-[380px]">
-        <div className="mb-10 flex items-end gap-2.5">
-          {/* The mark from skalable.fr: four ascending bars, the last one
-              violet. It is a bar chart scaling up — the product name. */}
-          <span aria-hidden className="flex h-[26px] items-end gap-[3px]">
-            {LOGO_BARS.map(({ height, lead }) => (
-              <span
-                key={height}
-                className={`w-[5px] rounded-[1.5px] ${lead ? "bg-primary" : "bg-brand"}`}
-                style={{
-                  height,
-                  boxShadow: lead
-                    ? "0 0 12px color-mix(in oklab, var(--primary) 70%, transparent)"
-                    : undefined,
-                }}
-              />
-            ))}
-          </span>
-          <span className="sr-only">Skalable</span>
-          <p className="font-heading text-[19px] leading-none font-bold tracking-tight">
-            Client Manager
-          </p>
-        </div>
+        <Logo className="mb-10" />
 
         <div className="mb-6 border-t border-border pt-6">
           <p className="font-mono text-[10.5px] tracking-[0.16em] text-subtle uppercase">
@@ -107,12 +80,7 @@ export default function LoginPage() {
 
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2">
-            <label
-              htmlFor="password"
-              className="block font-mono text-[10.5px] tracking-[0.16em] text-subtle uppercase"
-            >
-              Mot de passe
-            </label>
+            <Label htmlFor="password">Mot de passe</Label>
             <Input
               id="password"
               type="password"

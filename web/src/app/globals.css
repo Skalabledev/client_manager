@@ -165,7 +165,7 @@
   h1,
   h2,
   h3 {
-    @apply font-heading font-semibold tracking-tight;
+    @apply font-heading font-bold tracking-tight;
   }
 
   ::selection {
@@ -178,5 +178,29 @@
   /* Number columns and epoch-derived dates line up only with tabular figures. */
   .tnum {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Hairline grid: the 1px gaps over a border-coloured ground are the rules.
+     Children paint their own background on top. */
+  .hairline-grid {
+    display: grid;
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+  }
+}
+
+/* Every transform-driven state (tab rail, nav rail, board card nudge, popup
+   entrance) must land on its final state without motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    /* biome-ignore lint/complexity/noImportantStyles: must beat every per-element duration utility */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: same */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: same */
+    transition-duration: 0.01ms !important;
   }
 }

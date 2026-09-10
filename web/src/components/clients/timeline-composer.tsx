@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-
+import { Eyebrow, Panel } from "@/components/common";
 import {
   DateField,
   NumberField,
@@ -75,8 +75,9 @@ export function TimelineComposer({
   };
 
   return (
-    <div className="rounded-lg border bg-card p-4">
-      <div className="grid gap-3 sm:grid-cols-4">
+    <Panel className="p-5">
+      <Eyebrow className="mb-4">Nouvelle entrée</Eyebrow>
+      <div className="grid gap-4 sm:grid-cols-4">
         <SelectField
           label="Type"
           value={kind}
@@ -125,11 +126,11 @@ export function TimelineComposer({
         />
       </div>
 
-      <div className="mt-3 flex justify-end">
+      <div className="mt-4 flex justify-end">
         <Button onClick={submit} disabled={busy} size="sm">
           Ajouter à l&apos;historique
         </Button>
       </div>
-    </div>
+    </Panel>
   );
 }

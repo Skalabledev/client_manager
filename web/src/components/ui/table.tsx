@@ -43,7 +43,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
     <tfoot
       data-slot="table-footer"
       className={cn(
-        "border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
+        "border-t bg-[var(--fill-1)] font-medium [&>tr]:last:border-b-0",
         className,
       )}
       {...props}
@@ -51,12 +51,13 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
   );
 }
 
+// Rows separate by hairline; hover is a step up the fill ladder.
 function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   return (
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
+        "border-b transition-colors duration-200 hover:bg-[var(--fill-3)] has-aria-expanded:bg-[var(--fill-3)] data-[state=selected]:bg-[var(--fill-3)]",
         className,
       )}
       {...props}
@@ -64,12 +65,13 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   );
 }
 
+// Column headers are chrome: the mono eyebrow.
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       data-slot="table-head"
       className={cn(
-        "h-12 px-3 text-left align-middle text-xs font-medium tracking-wider whitespace-nowrap text-muted-foreground uppercase [&:has([role=checkbox])]:pr-0",
+        "px-3 py-3 text-left align-middle font-mono text-[10.5px] font-normal tracking-[0.16em] whitespace-nowrap text-subtle uppercase [&:has([role=checkbox])]:pr-0",
         className,
       )}
       {...props}
