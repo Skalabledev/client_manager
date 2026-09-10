@@ -28,6 +28,7 @@ import {
 } from "@/components/common";
 import { SelectField } from "@/components/form";
 import { PageHeader } from "@/components/layout/page-header";
+import { ComposeDialog } from "@/components/mail/compose-dialog";
 import { ReminderDialog } from "@/components/reminders/reminder-dialog";
 import { ReminderRow } from "@/components/reminders/reminder-row";
 import { Button } from "@/components/ui/button";
@@ -44,10 +45,16 @@ import {
   useClientTimeline,
   useStages,
 } from "@/lib/hooks";
-import { CLIENT_STATES, type ClientState } from "@/lib/types";
+import { CLIENT_STATES, type ClientState, type Contact } from "@/lib/types";
 
 const labelOf = (state: ClientState) =>
   CLIENT_STATES.find((s) => s.value === state)?.label ?? state;
+
+/** `Marie Dupont <marie@ex.fr>` for the composer's "À" field. */
+const addressOf = (contact: Contact) => {
+  const name = `${contact.first_name} ${contact.last_name}`.trim();
+  return name ? `${name} <${contact.email}>` : contact.email;
+};
 
 export default function ClientDetailPage() {
   const params = useParams<{ id: string }>();
@@ -91,6 +98,10 @@ export default function ClientDetailPage() {
   const doneReminders = (reminders.data ?? []).filter(
     (r) => r.state === "done",
   );
+  // The header's "E-mail" goes to the primary contact, or the first one
+  // with an address; each card has its own link for the others.
+  const withEmail = (contacts.data ?? []).filter((x) => x.email);
+  const mailTo = withEmail.find((x) => x.is_primary === 1) ?? withEmail[0];
 
   const changeStage = async (nextStageId: number) => {
     setBusy(true);
@@ -160,6 +171,19 @@ export default function ClientDetailPage() {
         subtitle={<StateBadge state={c.state} />}
         actions={
           <>
+            {mailTo ? (
+              <ComposeDialog
+                clientId={c.id}
+                contactId={mailTo.id}
+                draft={{ to: addressOf(mailTo) }}
+                trigger={
+                  <Button variant="outline" size="sm">
+                    <Mail />
+                    E-mail
+                  </Button>
+                }
+              />
+            ) : null}
             <ReminderDialog
               clientId={c.id}
               trigger={
@@ -377,13 +401,20 @@ export default function ClientDetailPage() {
 
                       <div className="mt-4 space-y-1.5 text-sm">
                         {contact.email ? (
-                          <a
-                            href={`mailto:${contact.email}`}
-                            className="flex items-center gap-2 text-muted-foreground transition-colors duration-200 hover:text-accent-tx"
-                          >
-                            <Mail className="size-3.5" />
-                            {contact.email}
-                          </a>
+                          <ComposeDialog
+                            clientId={c.id}
+                            contactId={contact.id}
+                            draft={{ to: addressOf(contact) }}
+                            trigger={
+                              <button
+                                type="button"
+                                className="flex items-center gap-2 text-muted-foreground transition-colors duration-200 hover:text-accent-tx"
+                              >
+                                <Mail className="size-3.5" />
+                                {contact.email}
+                              </button>
+                            }
+                          />
                         ) : null}
                         {contact.phone ? (
                           <a

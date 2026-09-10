@@ -27,7 +27,8 @@ That layout deliberately mirrors `/srv/communication` on the same box.
 | Services | `client-manager-api` :3010, `client-manager-web` :3011 |
 | Deploy workflow | green; push to `main` ships a release |
 
-**One thing left for you: set the dashboard password.**
+**Two things left for you: set the dashboard password, and connect the
+mailbox (section 8).**
 
 ```bash
 ssh ubuntu@51.68.220.148
@@ -233,3 +234,48 @@ sudo -u postgres pg_dumpall --clean --if-exists | gzip > ~/client-manager-$(date
 ```
 
 Worth turning into a timer before this holds data you would miss.
+
+## 8. The mailbox
+
+The **Messagerie** screen reads and sends `contact@skalable.fr` over IMAP and
+SMTP. The dashboard needs the mailbox password for that, and nothing else —
+it does not need to know anything about OVH beyond the defaults baked into
+`web/src/lib/mail.ts` (`ssl0.ovh.net`, IMAP 993, SMTP 465, TLS from the first
+byte).
+
+```bash
+ssh ubuntu@51.68.220.148
+cd ~/client_manager && ./deploy/set-mail.sh
+```
+
+It prompts for the password (so it never enters a shell history), writes
+`MAIL_ADDRESS` and `MAIL_PASSWORD` into `/srv/client-manager/shared/web-env`,
+and restarts the dashboard. Open `/messagerie` afterwards: it either shows the
+inbox or says exactly what the server refused.
+
+Until that is done the screen shows a "non configurée" notice and the rest of
+the dashboard is unaffected — `provision.sh` writes the two variables empty.
+
+| Variable | Default | |
+|---|---|---|
+| `MAIL_ADDRESS` | — | the mailbox, also the `From:` |
+| `MAIL_PASSWORD` | — | its password |
+| `MAIL_USER` | `MAIL_ADDRESS` | login, if the host wants something other than the address |
+| `MAIL_FROM_NAME` | `Skalable` | display name on outgoing mail |
+| `MAIL_IMAP_HOST` / `MAIL_IMAP_PORT` | `ssl0.ovh.net` / `993` | |
+| `MAIL_SMTP_HOST` / `MAIL_SMTP_PORT` | `ssl0.ovh.net` / `465` | |
+| `MAIL_IMAP_TLS` / `MAIL_SMTP_TLS` | `1` | `0` for a plain connection (STARTTLS if offered) — a local relay, never OVH |
+
+Two things to keep in mind:
+
+- The password goes through a systemd `EnvironmentFile`, where `$`, quotes
+  and backslashes do not survive intact (the same reason the password hash
+  uses `:` as a separator). `set-mail.sh` refuses such a password; change it
+  at OVH rather than trying to escape it.
+- Outbound TCP to OVH on 993 and 465 has to be allowed from the box. The
+  service's `RestrictAddressFamilies=AF_INET AF_INET6` permits it; a host
+  firewall that blocks egress would show up as « La boîte mail ne répond
+  pas » with a timeout.
+
+The mailbox is not backed up by section 7 — it lives at OVH, not in Postgres.
+

@@ -8,7 +8,10 @@
 export type ClientKind = "company" | "individual";
 export type ClientState = "prospect" | "active" | "dormant" | "lost";
 export type TimelineKind = "note" | "call" | "meeting" | "email" | "system";
-export type TimelineSource = "manual" | "system" | "gmail";
+// "mailbox" marks entries written from the Messagerie screen — a mail sent
+// from a contact card, or a received one filed against a client. Their
+// external_ref holds the Message-ID.
+export type TimelineSource = "manual" | "system" | "gmail" | "mailbox";
 export type ReminderState = "pending" | "done" | "snoozed";
 
 export const CLIENT_KINDS: { value: ClientKind; label: string }[] = [
