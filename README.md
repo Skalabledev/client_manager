@@ -86,6 +86,7 @@ no migrations, and the generated SQL will fail against a stale table.
 | `DEPLOYMENT.md` | How the deploy works, and what to set up once. |
 | `scripts/smoke.sh` | Asserts a status code for all 41 routes plus `/app` and a 404 case. |
 | `scripts/demo-data.sh` | Sample French client data for a freshly reset database. |
+| `scripts/import-cabinets-montpellier.sh` | Adds the Montpellier accounting-firm prospects (idempotent; `API=` picks the target). |
 | `web/scripts/check-logic.mjs` | Asserts the dashboard's derived logic against live API data. |
 | `out/` | Generated Rust. Disposable, gitignored, never hand-edit. |
 | `.cargo-target/` | Build cache, kept outside `out/` so regenerating doesn't force a full rebuild. |
