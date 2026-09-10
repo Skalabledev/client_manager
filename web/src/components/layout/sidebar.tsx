@@ -12,7 +12,6 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { LogoMark } from "@/components/brand/logo";
-import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -74,7 +73,6 @@ export function Sidebar() {
       </nav>
 
       <div className="border-t">
-        <ThemeToggle className="w-full px-5 py-3.5" />
         <button
           type="button"
           onClick={async () => {
@@ -84,7 +82,7 @@ export function Sidebar() {
           }}
           className={cn(
             ITEM,
-            "border-t text-muted-foreground hover:bg-[var(--fill-3)] hover:text-foreground",
+            "text-muted-foreground hover:bg-[var(--fill-3)] hover:text-foreground",
           )}
         >
           <LogOut className="size-3.5 shrink-0" strokeWidth={1.75} />

@@ -1,9 +1,15 @@
 import type { ReactNode } from "react";
 
+import { ThemeToggle } from "@/components/layout/theme-toggle";
+
 /**
  * Display type is the one place the size scales with the viewport; the
  * eyebrow above it is the mono metadata line the marketing site uses for
  * section labels.
+ *
+ * The day/night switch sits at the far right of every header, after the
+ * page's own actions — one place, the same place, on every screen. The
+ * login page has no header and carries its own copy.
  */
 export function PageHeader({
   eyebrow,
@@ -31,9 +37,12 @@ export function PageHeader({
           <div className="mt-2 text-sm text-muted-foreground">{subtitle}</div>
         ) : null}
       </div>
-      {actions ? (
-        <div className="flex flex-wrap items-center gap-2">{actions}</div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {actions}
+        <ThemeToggle
+          className={actions ? "ml-3 border-l border-border pl-4" : undefined}
+        />
+      </div>
     </header>
   );
 }
