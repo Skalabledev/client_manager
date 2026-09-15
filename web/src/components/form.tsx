@@ -18,17 +18,27 @@ import { cn } from "@/lib/utils";
 export function Field({
   label,
   hint,
+  help,
   className,
   children,
 }: {
   label: string;
   hint?: ReactNode;
+  /** A « ? » bubble after the label — a HelpBubble, typically. */
+  help?: ReactNode;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <div className={cn("flex flex-col gap-2", className)}>
-      <Label>{label}</Label>
+      {help ? (
+        <div className="flex items-center gap-1.5">
+          <Label>{label}</Label>
+          {help}
+        </div>
+      ) : (
+        <Label>{label}</Label>
+      )}
       {children}
       {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
@@ -123,6 +133,7 @@ export function SelectField({
   options,
   placeholder,
   className,
+  help,
 }: {
   label: string;
   value: string;
@@ -130,9 +141,10 @@ export function SelectField({
   options: Option[];
   placeholder?: string;
   className?: string;
+  help?: ReactNode;
 }) {
   return (
-    <Field label={label} className={className}>
+    <Field label={label} className={className} help={help}>
       {/* Base UI needs `items` to resolve a value back to its label in the
           trigger; without it the trigger would show the raw stored value. */}
       <Select
