@@ -316,7 +316,13 @@ Things worth knowing:
   agence de communication, or a generic one, picked from the client's
   sector and name — addressed to the primary contact with an address and
   linked to the client like any composer draft. It only ever creates
-  drafts; each one is reviewed and sent from « Brouillons ».
+  drafts; each one is reviewed and sent from « Brouillons ». Two modes:
+  **Premier contact** for clients never written to from here, and
+  **Relance** for those written to at least N days ago (7 by default)
+  with nothing on their timeline since — a filed reply, a call or a note
+  all count as movement, and a second sent mail means it was relanced
+  already. The relance threads under the first mail via the Message-ID
+  the timeline entry keeps in `external_ref`.
 - **HTML bodies render in a sandboxed iframe** with a per-render CSP nonce:
   no scripts but our own height reporter, no remote images until you click
   « Afficher les images » (that is what a tracking pixel needs), inline

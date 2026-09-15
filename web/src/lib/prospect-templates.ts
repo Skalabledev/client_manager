@@ -1,4 +1,5 @@
-import type { Client, Contact } from "./types";
+import { DAY, formatLongDate } from "./format";
+import type { Client, Contact, TimelineEntry } from "./types";
 
 // Cold-outreach templates for the « Prospection » action on the Messagerie
 // screen. One per kind of prospect, chosen from the client's sector and
@@ -82,6 +83,86 @@ Est-ce un sujet qui vous parle en ce moment ?
 
 ${SIGNATURE}`,
 };
+
+// --- relance -----------------------------------------------------------------
+
+// One line per first-contact template, so the follow-up recalls the case
+// the prospect already read rather than telling it again.
+const HOOK: Record<ProspectTemplate["id"], string> = {
+  cabinet:
+    "les relances clients automatisées en une demi-journée, 16h récupérées chaque semaine dans un cabinet de 8 personnes",
+  agence:
+    "les rapports du vendredi qui partent seuls, 3h30 récupérées chaque semaine dans une agence de 12 clients",
+  generic:
+    "devis, relances et tableaux de suivi automatisés en une journée, une dizaine d'heures récupérées chaque semaine",
+};
+
+/** The follow-up, threaded under the first mail. Short on purpose: it
+ * reminds, offers an easy no, and asks for twenty minutes. */
+export function renderRelance(
+  first: ProspectTemplate,
+  client: Client,
+  firstName: string,
+  sentAt: number,
+): { text: string } {
+  const name = client.name.trim() || client.legal_name.trim();
+  const greeting = firstName.trim()
+    ? `Bonjour ${firstName.trim()},`
+    : "Bonjour,";
+  const where = client.kind === "individual" ? "de votre côté" : `chez ${name}`;
+
+  return {
+    text: `${greeting}
+
+Je me permets de revenir vers vous suite à mon message du ${formatLongDate(sentAt)} — ${HOOK[first.id]}.
+
+Si le sujet n'est pas d'actualité, un simple « pas maintenant » me suffit et je ne reviendrai pas à la charge.
+
+Sinon, un échange de 20 minutes suffit pour voir ce qui serait automatisable ${where}.
+
+Bonne journée,
+
+${SIGNATURE}`,
+  };
+}
+
+/** A mail the dashboard sent — the composer and the bulk send both file
+ * the entry with the recipient on the first line. A received mail filed
+ * by hand starts with "De :" instead. */
+const isSentMail = (e: TimelineEntry) =>
+  e.kind === "email" && e.source === "mailbox" && e.content.startsWith("À :");
+
+export type RelanceStatus =
+  | { kind: "due"; sent: TimelineEntry }
+  | { kind: "never" }
+  | { kind: "recent"; sent: TimelineEntry }
+  | { kind: "moved"; sent: TimelineEntry; last: TimelineEntry }
+  | { kind: "relanced"; sent: TimelineEntry };
+
+/**
+ * Whether a client is owed a follow-up: exactly one mail sent from here,
+ * at least `afterDays` ago, and nothing on the timeline since — a reply
+ * filed, a call, a note, anything, means the thread moved and a canned
+ * relance would be wrong. A second sent mail means it was relanced
+ * already; the dialog will not send a third.
+ */
+export function relanceStatus(
+  entries: TimelineEntry[],
+  afterDays: number,
+  now: number,
+): RelanceStatus {
+  const sorted = [...entries].sort(
+    (a, b) => b.occurred_at - a.occurred_at || b.id - a.id,
+  );
+  const sentMails = sorted.filter(isSentMail);
+  const sent = sentMails[0];
+  if (!sent) return { kind: "never" };
+  if (sentMails.length > 1) return { kind: "relanced", sent };
+  const last = sorted[0];
+  if (last.id !== sent.id) return { kind: "moved", sent, last };
+  if (now - sent.occurred_at < afterDays * DAY) return { kind: "recent", sent };
+  return { kind: "due", sent };
+}
 
 const fold = (s: string) =>
   s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
