@@ -1,4 +1,5 @@
 import type {
+  DraftRef,
   MailFolder,
   MailListPage,
   MailMessage,
@@ -63,11 +64,26 @@ export const mailbox = {
       body: JSON.stringify({ folder, seen }),
     }),
 
-  send: (mail: OutgoingMail) =>
+  /** Sends, and removes the draft it came from when given one. */
+  send: (mail: OutgoingMail, draft?: DraftRef) =>
     request<{ messageId: string; filed: boolean }>("/mailbox/send", {
       method: "POST",
-      body: JSON.stringify(mail),
+      body: JSON.stringify({ ...mail, draft }),
     }),
+
+  /** Files the mail in « Brouillons ». Pass the previous ref to re-save;
+   * the answer is the new ref, which supersedes it. */
+  saveDraft: (mail: OutgoingMail, replace?: DraftRef) =>
+    request<DraftRef>("/mailbox/drafts", {
+      method: "POST",
+      body: JSON.stringify({ ...mail, replace }),
+    }),
+
+  deleteDraft: (ref: DraftRef) =>
+    request<{ ok: true }>(
+      `/mailbox/drafts/${ref.uid}?${q({ folder: ref.folder })}`,
+      { method: "DELETE" },
+    ),
 
   attachmentUrl: (folder: string, uid: number, index: number) =>
     `/mailbox/messages/${uid}/attachments/${index}?${q({ folder })}`,

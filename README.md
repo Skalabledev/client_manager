@@ -273,7 +273,7 @@ it, so a list route called without it will include archived clients.
 reached over IMAP and SMTP the way any mail client would, not through a
 provider API. Nothing about it touches the Trust backend: the whole thing is
 `web/src/lib/mail.ts` (server-only: `imapflow`, `nodemailer`, `mailparser`)
-behind five route handlers under `/mailbox/*`, and the components in
+behind seven route handlers under `/mailbox/*`, and the components in
 `web/src/components/mail/`.
 
 `/mailbox/*` rather than `/api/*` because that prefix is rewritten wholesale
@@ -287,7 +287,9 @@ a JSON 401.
 | `GET` | `/mailbox/messages/:uid` | `?folder` — parsed message; marks it read |
 | `PATCH` | `/mailbox/messages/:uid` | `{ folder, seen }` |
 | `GET` | `/mailbox/messages/:uid/attachments/:index` | `?folder` — always a download |
-| `POST` | `/mailbox/send` | `{ to, cc, bcc, subject, text, inReplyTo, references }` |
+| `POST` | `/mailbox/send` | `{ to, cc, bcc, subject, text, inReplyTo, references, draft? }` |
+| `POST` | `/mailbox/drafts` | same fields plus `replace?: { folder, uid }` — answers the new `{ folder, uid }` |
+| `DELETE` | `/mailbox/drafts/:uid` | `?folder` — refuses anything not flagged `\Draft` |
 
 Things worth knowing:
 
@@ -297,6 +299,15 @@ Things worth knowing:
 - **Sent mail is copied to the Sent folder over IMAP** after SMTP accepts
   it — SMTP alone leaves no trace. The copy is best-effort (`filed: false`
   in the response) so a failure there never makes you send twice.
+- **Drafts live in the mailbox's « Brouillons » folder**, so a mail parked
+  from the dashboard is also there in Thunderbird and vice versa. IMAP has
+  no in-place edit: a re-save appends the new version and deletes the old
+  one, so the uid changes every time and the composer follows the ref the
+  server answers with. Sending from a draft removes it (best-effort, like
+  the Sent copy). A draft started from a fiche client carries the client
+  and contact ids as `X-Skalable-Client` / `X-Skalable-Contact` headers so
+  it still lands in the timeline when sent later; the sent mail itself is
+  built without them.
 - **HTML bodies render in a sandboxed iframe** with a per-render CSP nonce:
   no scripts but our own height reporter, no remote images until you click
   « Afficher les images » (that is what a tracking pixel needs), inline

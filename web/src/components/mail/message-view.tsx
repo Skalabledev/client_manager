@@ -5,8 +5,10 @@ import {
   Image as ImageIcon,
   MailOpen,
   Paperclip,
+  PenLine,
   Reply,
   ReplyAll,
+  Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -22,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/format";
 import { revalidateMail, useMailMessage } from "@/lib/hooks";
 import {
+  type DraftRef,
   formatAddress,
   type MailAddress,
   type MailMessage,
@@ -67,20 +70,40 @@ function replyDraft(m: MailMessage, all: boolean, self: string): ComposeDraft {
   };
 }
 
+/** Back into the composer, exactly as it was saved. */
+function resumeDraft(m: MailMessage): ComposeDraft {
+  return {
+    to: joinAddresses(m.to),
+    cc: joinAddresses(m.cc),
+    subject: m.subject,
+    text: m.text,
+    inReplyTo: m.inReplyTo,
+    references: m.references,
+    existing: { folder: m.folder, uid: m.uid },
+  };
+}
+
 export function MessageView({
   folder,
   uid,
   self,
+  isDraft = false,
   onMarkedUnread,
+  onDraftChange,
 }: {
   folder: string;
   uid: number;
   /** contact@skalable.fr — dropped from "reply all" recipients. */
   self: string;
+  /** In « Brouillons »: the message is resumed, not replied to. */
+  isDraft?: boolean;
   onMarkedUnread?: () => void;
+  /** The draft was re-saved (new ref), sent or deleted (null). */
+  onDraftChange?: (ref: DraftRef | null) => void;
 }) {
   const message = useMailMessage(folder, uid);
   const [remoteImages, setRemoteImages] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [compose, setCompose] = useState<{
     draft: ComposeDraft;
     title: string;
@@ -114,6 +137,83 @@ export function MessageView({
       toast.error(error instanceof Error ? error.message : "Échec");
     }
   };
+
+  const deleteDraft = async () => {
+    setDeleting(true);
+    try {
+      await mailbox.deleteDraft({ folder, uid });
+      await revalidateMail();
+      toast.success("Brouillon supprimé");
+      onDraftChange?.(null);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Échec");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const actions = isDraft ? (
+    <>
+      <Button
+        size="sm"
+        onClick={() =>
+          setCompose({ draft: resumeDraft(m), title: "Brouillon" })
+        }
+      >
+        <PenLine />
+        Reprendre
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={deleteDraft}
+        disabled={deleting}
+        className="text-destructive"
+      >
+        <Trash2 />
+        {deleting ? "Suppression…" : "Supprimer"}
+      </Button>
+    </>
+  ) : (
+    <>
+      <Button
+        size="sm"
+        onClick={() =>
+          setCompose({
+            draft: replyDraft(m, false, self),
+            title: "Répondre",
+          })
+        }
+      >
+        <Reply />
+        Répondre
+      </Button>
+      {m.to.length + m.cc.length > 1 ? (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            setCompose({
+              draft: replyDraft(m, true, self),
+              title: "Répondre à tous",
+            })
+          }
+        >
+          <ReplyAll />
+          Répondre à tous
+        </Button>
+      ) : null}
+      <FileToClientDialog
+        message={m}
+        trigger={
+          <Button size="sm" variant="outline">
+            <BookmarkPlus />
+            Enregistrer dans l&apos;historique
+          </Button>
+        }
+      />
+    </>
+  );
 
   return (
     <article>
@@ -159,42 +259,7 @@ export function MessageView({
         </dl>
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            onClick={() =>
-              setCompose({
-                draft: replyDraft(m, false, self),
-                title: "Répondre",
-              })
-            }
-          >
-            <Reply />
-            Répondre
-          </Button>
-          {m.to.length + m.cc.length > 1 ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                setCompose({
-                  draft: replyDraft(m, true, self),
-                  title: "Répondre à tous",
-                })
-              }
-            >
-              <ReplyAll />
-              Répondre à tous
-            </Button>
-          ) : null}
-          <FileToClientDialog
-            message={m}
-            trigger={
-              <Button size="sm" variant="outline">
-                <BookmarkPlus />
-                Enregistrer dans l&apos;historique
-              </Button>
-            }
-          />
+          {actions}
           <div className="flex-1" />
           {remote ? (
             <Button
@@ -207,15 +272,17 @@ export function MessageView({
               {remoteImages ? "Masquer les images" : "Afficher les images"}
             </Button>
           ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={markUnread}
-            className="text-muted-foreground"
-          >
-            <MailOpen />
-            Marquer non lu
-          </Button>
+          {!isDraft ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={markUnread}
+              className="text-muted-foreground"
+            >
+              <MailOpen />
+              Marquer non lu
+            </Button>
+          ) : null}
         </div>
       </header>
 
@@ -264,6 +331,9 @@ export function MessageView({
         }}
         draft={compose?.draft}
         title={compose?.title}
+        clientId={isDraft ? m.clientId || undefined : undefined}
+        contactId={isDraft ? m.contactId : 0}
+        onDraftChange={onDraftChange}
       />
     </article>
   );

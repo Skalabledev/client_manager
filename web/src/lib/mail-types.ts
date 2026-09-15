@@ -67,7 +67,14 @@ export type MailMessage = {
   text: string;
   html: string;
   attachments: MailAttachment[];
+  /** The CRM link a draft was saved with (see OutgoingMail); 0 otherwise. */
+  clientId: number;
+  contactId: number;
 };
+
+/** Where a saved draft sits in the mailbox. A re-save moves it to a new
+ * uid (IMAP has no in-place update), so callers must keep the latest. */
+export type DraftRef = { folder: string; uid: number };
 
 export type OutgoingMail = {
   to: string;
@@ -77,6 +84,10 @@ export type OutgoingMail = {
   text: string;
   inReplyTo?: string;
   references?: string[];
+  /** The client card the mail is written from, so that sending it — even
+   * days later, from a draft — files it in that client's timeline. */
+  clientId?: number;
+  contactId?: number;
 };
 
 export const FOLDER_LABELS: Record<MailFolderRole, string> = {

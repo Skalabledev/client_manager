@@ -68,7 +68,11 @@ function MessageRow({
   onSelect: () => void;
 }) {
   const who = outgoing ? m.to : m.from;
-  const label = who[0] ? displayAddress(who[0]) : "(inconnu)";
+  const label = who[0]
+    ? displayAddress(who[0])
+    : outgoing
+      ? "(sans destinataire)"
+      : "(inconnu)";
 
   return (
     <li>
@@ -170,7 +174,8 @@ export default function MessageriePage() {
     (f) => f.path === folder,
   );
   const inbox = folderList.find((f) => f.role === "inbox");
-  const outgoing = current?.role === "sent" || current?.role === "drafts";
+  const isDraft = current?.role === "drafts";
+  const outgoing = current?.role === "sent" || isDraft;
 
   const notConfigured =
     folders.error instanceof MailboxError && !folders.error.configured;
@@ -369,7 +374,11 @@ export default function MessageriePage() {
                 folder={folder}
                 uid={selected}
                 self={folders.data?.address ?? ""}
+                isDraft={isDraft}
                 onMarkedUnread={() => setSelected(null)}
+                // A re-saved draft has a new uid; follow it so the reader
+                // does not point at the version that was just removed.
+                onDraftChange={(ref) => setSelected(ref?.uid ?? null)}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
