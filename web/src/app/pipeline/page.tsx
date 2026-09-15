@@ -6,11 +6,31 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingRows, StateBadge } from "@/components/common";
 import { PageHeader } from "@/components/layout/page-header";
+import { HelpBubble } from "@/components/ui/help-bubble";
 import { moveClientToStage } from "@/lib/actions";
 import { summariseByStage } from "@/lib/derive";
 import { formatDate } from "@/lib/format";
 import { useClients, useStages } from "@/lib/hooks";
+import { stageHelp } from "@/lib/stage-help";
 import { cn } from "@/lib/utils";
+
+/** The « ? » next to a column title. Nothing for a stage without a
+ * definition in stage-help.ts. */
+function StageHelp({ name }: { name: string }) {
+  const help = stageHelp(name);
+  if (!help) return null;
+  return (
+    <HelpBubble label={`étape ${name}`} title={name}>
+      <p>{help.what}</p>
+      <p className="mt-2">
+        <span className="font-medium">On y entre quand :</span> {help.enter}
+      </p>
+      <p className="mt-2">
+        <span className="font-medium">Et ensuite :</span> {help.next}
+      </p>
+    </HelpBubble>
+  );
+}
 
 export default function PipelinePage() {
   const clients = useClients();
@@ -87,8 +107,8 @@ export default function PipelinePage() {
                       "bg-[color-mix(in_oklab,var(--primary)_6%,var(--background))] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_55%,transparent)]",
                   )}
                 >
-                  <header className="flex items-baseline justify-between gap-3 border-b px-4 py-3">
-                    <h2 className="flex items-baseline gap-2 font-mono text-[11px] font-medium tracking-[0.12em] uppercase">
+                  <header className="flex items-center justify-between gap-3 border-b px-4 py-3">
+                    <h2 className="flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.12em] uppercase">
                       {stage.name}
                       {stage.is_won === 1 ? (
                         <span className="text-[10px] text-success">gagné</span>
@@ -98,6 +118,7 @@ export default function PipelinePage() {
                           perdu
                         </span>
                       ) : null}
+                      <StageHelp name={stage.name} />
                     </h2>
                     <span className="tnum font-mono text-[11px] text-subtle">
                       {inStage.length}
