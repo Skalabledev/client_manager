@@ -107,9 +107,9 @@ export function pickTemplate(client: Client): ProspectTemplate {
 export function renderTemplate(
   template: ProspectTemplate,
   client: Client,
-  contact: Contact,
+  firstName: string,
 ): { subject: string; text: string } {
-  const first = contact.first_name.trim();
+  const first = firstName.trim();
   const vars: Vars = {
     name: client.name.trim() || client.legal_name.trim(),
     greeting: first ? `Bonjour ${first},` : "Bonjour,",
@@ -123,4 +123,31 @@ export function renderTemplate(
 export function pickRecipient(contacts: Contact[]): Contact | undefined {
   const withEmail = contacts.filter((c) => c.email.trim());
   return withEmail.find((c) => c.is_primary) ?? withEmail[0];
+}
+
+// A card often has the people without an address and a « Contact général »
+// entry with one. The mail goes to the inbox that exists, but it greets the
+// person: "Bonjour Mikael," to contact@agence.fr, never "Bonjour Contact,".
+const GENERIC_FIRST = new Set([
+  "contact",
+  "adresse",
+  "accueil",
+  "info",
+  "infos",
+  "standard",
+  "service",
+  "bonjour",
+]);
+
+const isPerson = (c: Contact) =>
+  c.first_name.trim() !== "" &&
+  !GENERIC_FIRST.has(fold(c.first_name.trim())) &&
+  !/generi/.test(fold(c.role));
+
+/** The first name to greet: the primary contact when it is a person, else
+ * the first person on the card, else "" for a bare « Bonjour, ». */
+export function pickGreetingName(contacts: Contact[]): string {
+  const people = contacts.filter(isPerson);
+  const who = people.find((c) => c.is_primary) ?? people[0];
+  return who ? who.first_name.trim() : "";
 }
