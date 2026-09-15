@@ -308,6 +308,12 @@ Things worth knowing:
   and contact ids as `X-Skalable-Client` / `X-Skalable-Contact` headers so
   it still lands in the timeline when sent later; the sent mail itself is
   built without them.
+- **« Prospection » writes one cold-outreach draft per client** from the
+  templates in `web/src/lib/prospect-templates.ts` — cabinet comptable,
+  agence de communication, or a generic one, picked from the client's
+  sector and name — addressed to the primary contact with an address and
+  linked to the client like any composer draft. It only ever creates
+  drafts; each one is reviewed and sent from « Brouillons ».
 - **HTML bodies render in a sandboxed iframe** with a per-render CSP nonce:
   no scripts but our own height reporter, no remote images until you click
   « Afficher les images » (that is what a tracking pixel needs), inline

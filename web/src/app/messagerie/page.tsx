@@ -8,6 +8,7 @@ import {
   Paperclip,
   PenLine,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -15,6 +16,7 @@ import { EmptyState, Eyebrow, LoadingRows, Panel } from "@/components/common";
 import { PageHeader } from "@/components/layout/page-header";
 import { ComposeDialog } from "@/components/mail/compose-dialog";
 import { MessageView } from "@/components/mail/message-view";
+import { ProspectDraftsDialog } from "@/components/mail/prospect-drafts-dialog";
 import { Button } from "@/components/ui/button";
 import { revalidateMail, useMailFolders, useMailPage } from "@/lib/hooks";
 import {
@@ -165,6 +167,7 @@ export default function MessageriePage() {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [composing, setComposing] = useState(false);
+  const [prospecting, setProspecting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const page = useMailPage(folder, offset);
@@ -249,6 +252,15 @@ export default function MessageriePage() {
             >
               <RefreshCw className={cn(refreshing && "animate-spin")} />
               Actualiser
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setProspecting(true)}
+              disabled={notConfigured}
+            >
+              <Sparkles />
+              Prospection
             </Button>
             <Button
               size="sm"
@@ -393,6 +405,7 @@ export default function MessageriePage() {
       )}
 
       <ComposeDialog open={composing} onOpenChange={setComposing} />
+      <ProspectDraftsDialog open={prospecting} onOpenChange={setProspecting} />
     </div>
   );
 }
