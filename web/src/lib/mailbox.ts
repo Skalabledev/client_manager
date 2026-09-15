@@ -4,6 +4,7 @@ import type {
   MailListPage,
   MailMessage,
   OutgoingMail,
+  SentDraft,
 } from "./mail-types";
 
 // The browser half of the mailbox. Talks to the /mailbox/* route handlers,
@@ -77,6 +78,13 @@ export const mailbox = {
     request<DraftRef>("/mailbox/drafts", {
       method: "POST",
       body: JSON.stringify({ ...mail, replace }),
+    }),
+
+  /** Sends a saved draft as it stands and removes it. */
+  sendDraft: (ref: DraftRef) =>
+    request<SentDraft>(`/mailbox/drafts/${ref.uid}/send`, {
+      method: "POST",
+      body: JSON.stringify({ folder: ref.folder }),
     }),
 
   deleteDraft: (ref: DraftRef) =>

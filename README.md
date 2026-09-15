@@ -273,7 +273,7 @@ it, so a list route called without it will include archived clients.
 reached over IMAP and SMTP the way any mail client would, not through a
 provider API. Nothing about it touches the Trust backend: the whole thing is
 `web/src/lib/mail.ts` (server-only: `imapflow`, `nodemailer`, `mailparser`)
-behind seven route handlers under `/mailbox/*`, and the components in
+behind eight route handlers under `/mailbox/*`, and the components in
 `web/src/components/mail/`.
 
 `/mailbox/*` rather than `/api/*` because that prefix is rewritten wholesale
@@ -290,6 +290,7 @@ a JSON 401.
 | `POST` | `/mailbox/send` | `{ to, cc, bcc, subject, text, inReplyTo, references, draft? }` |
 | `POST` | `/mailbox/drafts` | same fields plus `replace?: { folder, uid }` — answers the new `{ folder, uid }` |
 | `DELETE` | `/mailbox/drafts/:uid` | `?folder` — refuses anything not flagged `\Draft` |
+| `POST` | `/mailbox/drafts/:uid/send` | `{ folder }` — sends the draft as saved, files it, removes it; answers with the CRM link it carried |
 
 Things worth knowing:
 
@@ -307,7 +308,9 @@ Things worth knowing:
   the Sent copy). A draft started from a fiche client carries the client
   and contact ids as `X-Skalable-Client` / `X-Skalable-Contact` headers so
   it still lands in the timeline when sent later; the sent mail itself is
-  built without them.
+  built without them. In « Brouillons » rows can be ticked and sent or
+  deleted in bulk: one request per draft, run in sequence, behind a
+  confirmation that lists them.
 - **« Prospection » writes one cold-outreach draft per client** from the
   templates in `web/src/lib/prospect-templates.ts` — cabinet comptable,
   agence de communication, or a generic one, picked from the client's

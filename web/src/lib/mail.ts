@@ -9,16 +9,18 @@ import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer";
 
-import type {
-  DraftRef,
-  MailAddress,
-  MailAttachment,
-  MailFolder,
-  MailFolderRole,
-  MailListPage,
-  MailMessage,
-  MailSummary,
-  OutgoingMail,
+import {
+  type DraftRef,
+  formatAddress,
+  type MailAddress,
+  type MailAttachment,
+  type MailFolder,
+  type MailFolderRole,
+  type MailListPage,
+  type MailMessage,
+  type MailSummary,
+  type OutgoingMail,
+  type SentDraft,
 } from "./mail-types";
 
 // The mailbox lives at OVH (that is where skalable.fr's MX points), so the
@@ -564,6 +566,50 @@ export async function saveDraft(
 
 export async function deleteDraft(ref: DraftRef): Promise<void> {
   await withImap((client) => deleteDraftIn(client, ref));
+}
+
+/**
+ * Sends a saved draft as it stands: read back, rebuilt the way the
+ * composer sends (plain text, no private headers, a fresh Date), sent,
+ * filed in Sent and removed from Drafts. The bulk "Envoyer" in
+ * « Brouillons » is a loop over this.
+ */
+export async function sendDraft(ref: DraftRef): Promise<SentDraft> {
+  const parsed = await withImap(async (client) => {
+    await openFolder(client, ref.folder, true);
+    const row = await client.fetchOne(
+      String(ref.uid),
+      { source: true, flags: true },
+      { uid: true },
+    );
+    if (!row || !row.source) throw new MailNotFound("Brouillon introuvable");
+    if (!row.flags?.has("\\Draft")) {
+      throw new MailInputError("Ce message n'est pas un brouillon");
+    }
+    return simpleParser(row.source);
+  });
+
+  const m = toMessage(ref.folder, ref.uid, parsed);
+  const join = (list: MailAddress[]) => list.map(formatAddress).join(", ");
+  const mail: OutgoingMail = {
+    to: join(m.to),
+    cc: join(m.cc),
+    bcc: join(addressesOf(parsed.bcc)),
+    subject: m.subject,
+    text: m.text,
+    inReplyTo: m.inReplyTo,
+    references: m.references,
+  };
+
+  const sent = await sendMail(mail, ref);
+  return {
+    ...sent,
+    clientId: m.clientId,
+    contactId: m.contactId,
+    subject: m.subject,
+    to: mail.to,
+    text: m.text,
+  };
 }
 
 /**
