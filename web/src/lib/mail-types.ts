@@ -76,6 +76,18 @@ export type MailMessage = {
  * uid (IMAP has no in-place update), so callers must keep the latest. */
 export type DraftRef = { folder: string; uid: number };
 
+/** What /mailbox/drafts/:uid/send answers: the send result plus what went
+ * out and the CRM link the draft carried. */
+export type SentDraft = {
+  messageId: string;
+  filed: boolean;
+  clientId: number;
+  contactId: number;
+  subject: string;
+  to: string;
+  text: string;
+};
+
 export type OutgoingMail = {
   to: string;
   cc?: string;

@@ -15,9 +15,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { api } from "@/lib/api";
-import { nowEpoch } from "@/lib/format";
-import { K, revalidate, revalidateMail } from "@/lib/hooks";
+import { revalidateMail } from "@/lib/hooks";
+import { fileSentMail } from "@/lib/mail-crm";
 import type { DraftRef } from "@/lib/mail-types";
 import { mailbox } from "@/lib/mailbox";
 
@@ -132,20 +131,14 @@ export function ComposeDialog({
       );
 
       if (clientId) {
-        const now = nowEpoch();
-        await api.timeline.create({
-          client_id: clientId,
-          contact_id: contactId,
-          kind: "email",
-          source: "mailbox",
-          subject: subject.trim() || "(sans objet)",
-          content: `À : ${to.trim()}\n\n${text.trim()}`,
-          duration_minutes: 0,
-          occurred_at: now,
-          created_at: now,
-          external_ref: messageId,
+        await fileSentMail({
+          clientId,
+          contactId,
+          subject,
+          to,
+          text,
+          messageId,
         });
-        await revalidate(K.clientTimeline(clientId), K.timeline);
       }
 
       await revalidateMail();

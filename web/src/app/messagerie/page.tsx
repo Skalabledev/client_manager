@@ -15,6 +15,7 @@ import { useState } from "react";
 import { EmptyState, Eyebrow, LoadingRows, Panel } from "@/components/common";
 import { PageHeader } from "@/components/layout/page-header";
 import { ComposeDialog } from "@/components/mail/compose-dialog";
+import { DraftBulkBar } from "@/components/mail/draft-bulk-bar";
 import { MessageView } from "@/components/mail/message-view";
 import { ProspectDraftsDialog } from "@/components/mail/prospect-drafts-dialog";
 import { Button } from "@/components/ui/button";
@@ -63,11 +64,16 @@ function MessageRow({
   outgoing,
   active,
   onSelect,
+  checked,
+  onCheck,
 }: {
   m: MailSummary;
   outgoing: boolean;
   active: boolean;
   onSelect: () => void;
+  /** Given, the row gets a checkbox — the drafts folder, for bulk actions. */
+  checked?: boolean;
+  onCheck?: (checked: boolean) => void;
 }) {
   const who = outgoing ? m.to : m.from;
   const label = who[0]
@@ -77,13 +83,25 @@ function MessageRow({
       : "(inconnu)";
 
   return (
-    <li>
+    <li className={cn(onCheck && "flex items-stretch")}>
+      {onCheck ? (
+        <label className="flex shrink-0 cursor-pointer items-center pl-4">
+          <input
+            type="checkbox"
+            className="size-3.5 accent-[var(--primary)]"
+            checked={checked ?? false}
+            onChange={(e) => onCheck(e.target.checked)}
+            aria-label={`Sélectionner « ${m.subject || "(sans objet)"} »`}
+          />
+        </label>
+      ) : null}
       <button
         type="button"
         onClick={onSelect}
         aria-current={active ? "true" : undefined}
         className={cn(
           ROW,
+          onCheck && "min-w-0 flex-1",
           active
             ? "bg-[var(--fill-1)] before:scale-y-100"
             : "hover:bg-[var(--fill-3)]",
@@ -166,6 +184,8 @@ export default function MessageriePage() {
   const [folder, setFolder] = useState("INBOX");
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
+  // Ticked rows in « Brouillons », for the bulk bar. Cleared on any move.
+  const [checked, setChecked] = useState<Set<number>>(new Set());
   const [composing, setComposing] = useState(false);
   const [prospecting, setProspecting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -187,7 +207,16 @@ export default function MessageriePage() {
     setFolder(path);
     setOffset(0);
     setSelected(null);
+    setChecked(new Set());
   };
+
+  const check = (uid: number, on: boolean) =>
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(uid);
+      else next.delete(uid);
+      return next;
+    });
 
   const select = (m: MailSummary) => {
     setSelected(m.uid);
@@ -310,6 +339,16 @@ export default function MessageriePage() {
               ) : null}
             </nav>
 
+            {isDraft && page.data && page.data.messages.length > 0 ? (
+              <DraftBulkBar
+                folder={folder}
+                messages={page.data.messages}
+                checked={checked}
+                onCheckedChange={setChecked}
+                onDone={() => setSelected(null)}
+              />
+            ) : null}
+
             <div className="min-h-0 flex-1 overflow-y-auto">
               {page.error ? (
                 <div className="p-4">
@@ -337,6 +376,8 @@ export default function MessageriePage() {
                       outgoing={outgoing}
                       active={m.uid === selected}
                       onSelect={() => select(m)}
+                      checked={isDraft ? checked.has(m.uid) : undefined}
+                      onCheck={isDraft ? (on) => check(m.uid, on) : undefined}
                     />
                   ))}
                 </ul>
@@ -357,6 +398,7 @@ export default function MessageriePage() {
                     onClick={() => {
                       setOffset(Math.max(0, offset - 50));
                       setSelected(null);
+                      setChecked(new Set());
                     }}
                   >
                     <ChevronLeft />
@@ -369,6 +411,7 @@ export default function MessageriePage() {
                     onClick={() => {
                       setOffset(offset + 50);
                       setSelected(null);
+                      setChecked(new Set());
                     }}
                   >
                     <ChevronRight />
