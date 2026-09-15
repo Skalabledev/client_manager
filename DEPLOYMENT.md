@@ -295,6 +295,13 @@ Two things to keep in mind:
   service's `RestrictAddressFamilies=AF_INET AF_INET6` permits it; a host
   firewall that blocks egress would show up as « La boîte mail ne répond
   pas » with a timeout.
+- Before handing a mail to SMTP, the dashboard checks that every recipient
+  domain has an MX (or, failing that, an A/AAAA) record, and refuses with
+  « Le domaine « … » n'existe pas ou ne reçoit pas de courrier » when it has
+  none. That catches a guessed `contact@<slug>.fr` before OVH bounces it
+  with `450 4.1.2 Domain not found`. The check uses the box's resolver; if
+  DNS does not answer at all it logs `mailbox: DNS did not answer for …` and
+  lets the send through rather than blocking on a resolver hiccup.
 
 The mailbox is not backed up by section 7 — it lives at OVH, not in Postgres.
 

@@ -1,3 +1,4 @@
+import { Resolver } from "node:dns/promises";
 import {
   type FetchMessageObject,
   ImapFlow,
@@ -442,13 +443,91 @@ function parseRecipients(raw: string | undefined, field: string): string[] {
   if (!raw?.trim()) return [];
   return raw.split(/[,;]/).map((part) => {
     const s = part.trim();
-    const m = s.match(/<([^>]+)>\s*$/);
-    const address = (m ? m[1] : s).trim();
-    if (!ADDRESS_RE.test(address)) {
+    if (!ADDRESS_RE.test(bareAddress(s))) {
       throw new MailInputError(`Adresse invalide dans « ${field} » : ${s}`);
     }
     return s;
   });
+}
+
+/** The bare address out of "Nom <a@b.fr>" or "a@b.fr". */
+function bareAddress(recipient: string): string {
+  const m = recipient.match(/<([^>]+)>\s*$/);
+  return (m ? m[1] : recipient).trim();
+}
+
+// Recipient addresses are mostly guessed — contact@<slug>.fr from a company
+// name — and a wrong guess is cheap to make. OVH refuses a domain with no
+// mail routing at RCPT TO ("450 4.1.2 Domain not found"), which is the right
+// outcome but a poor experience: the draft looks sent until the request
+// fails, and in a bulk send the failures are buried in one toast. So ask
+// DNS first and refuse with the domain named.
+//
+// Deliverable means an MX record, or — RFC 5321's implicit MX — an A or
+// AAAA record. A "null MX" (RFC 7505, the single record "." at priority 0)
+// is the domain saying it never takes mail. Only a definite "no such name"
+// answer blocks the send; a resolver timeout or SERVFAIL lets it through,
+// because a DNS hiccup on the box must not read as a bad address.
+
+const NXDOMAIN_CODES = new Set(["ENOTFOUND", "ENODATA"]);
+
+const dnsCode = (error: unknown) => (error as { code?: string })?.code ?? "";
+
+/** True when the domain accepts mail, false when DNS says it cannot, and
+ * null when DNS did not answer either way. */
+async function domainAcceptsMail(
+  resolver: Resolver,
+  domain: string,
+): Promise<boolean | null> {
+  const lookups = [
+    async () => {
+      const mx = await resolver.resolveMx(domain);
+      if (mx.length === 1 && mx[0].exchange === "" && mx[0].priority === 0) {
+        return "refused";
+      }
+      return mx.length > 0;
+    },
+    async () => (await resolver.resolve4(domain)).length > 0,
+    async () => (await resolver.resolve6(domain)).length > 0,
+  ];
+  for (const lookup of lookups) {
+    try {
+      const found = await lookup();
+      if (found === "refused") return false;
+      if (found) return true;
+    } catch (error) {
+      if (!NXDOMAIN_CODES.has(dnsCode(error))) return null;
+    }
+  }
+  return false;
+}
+
+/** Refuses a send whose recipients include a domain with no mail routing. */
+async function assertDeliverable(recipients: string[]): Promise<void> {
+  const domains = new Set(
+    recipients.map((r) => bareAddress(r).split("@")[1].toLowerCase()),
+  );
+  const resolver = new Resolver({ timeout: 3000, tries: 2 });
+  const verdicts = await Promise.all(
+    [...domains].map(
+      async (domain) =>
+        [domain, await domainAcceptsMail(resolver, domain)] as const,
+    ),
+  );
+  const dead = verdicts.filter(([, ok]) => ok === false).map(([d]) => d);
+  for (const [domain, ok] of verdicts) {
+    if (ok === null) console.warn(`mailbox: DNS did not answer for ${domain}`);
+  }
+  if (dead.length === 1) {
+    throw new MailInputError(
+      `Le domaine « ${dead[0]} » n'existe pas ou ne reçoit pas de courrier — vérifiez l'adresse`,
+    );
+  }
+  if (dead.length > 1) {
+    throw new MailInputError(
+      `Ces domaines n'existent pas ou ne reçoivent pas de courrier : ${dead.join(", ")} — vérifiez les adresses`,
+    );
+  }
 }
 
 // A draft written from a client card remembers which one, as private
@@ -633,6 +712,7 @@ export async function sendMail(
   if (!mail.subject.trim() && !mail.text.trim()) {
     throw new MailInputError("Le message est vide");
   }
+  await assertDeliverable([...to, ...cc, ...bcc]);
 
   // Build the MIME once so the bytes sent and the bytes filed are identical.
   const composed = compose(mail, { to, cc, bcc });
