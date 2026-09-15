@@ -15,17 +15,22 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
-import { revalidateMail, useClients } from "@/lib/hooks";
-import { mailbox } from "@/lib/mailbox";
+import { formatDate, nowEpoch } from "@/lib/format";
+import { revalidateMail, useClients, useTimeline } from "@/lib/hooks";
+import { mailbox, replySubject } from "@/lib/mailbox";
 import {
   type ProspectTemplate,
   pickGreetingName,
   pickRecipient,
   pickTemplate,
+  relanceStatus,
+  renderRelance,
   renderTemplate,
 } from "@/lib/prospect-templates";
-import type { Client, Contact } from "@/lib/types";
+import type { Client, Contact, TimelineEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+type Mode = "first" | "relance";
 
 /** One row of the plan: a client, who the mail goes to, and the mail. */
 type Planned = {
@@ -34,7 +39,14 @@ type Planned = {
   template: ProspectTemplate;
   subject: string;
   text: string;
+  /** Relance only: the first mail it follows up, for the thread. */
+  after?: TimelineEntry;
 };
+
+/** Why a client is not in the plan, grouped for the footnote. */
+type Skipped = Record<string, Client[]>;
+
+const RELANCE_DAYS_DEFAULT = 7;
 
 const contactLabel = (c: Contact) =>
   `${c.first_name} ${c.last_name}`.trim() || c.email;
@@ -47,11 +59,20 @@ const toAddress = (c: Contact) => {
   return name && !generic ? `${name} <${c.email.trim()}>` : c.email.trim();
 };
 
+/** A Message-ID as the composer files it; anything else does not thread. */
+const messageId = (ref: string) =>
+  /^<.+@.+>$/.test(ref.trim()) ? ref.trim() : "";
+
+function pluralize(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n > 1 ? many : one}`;
+}
+
 /**
  * Writes one prospecting draft per client into « Brouillons », from the
- * templates in prospect-templates.ts. Nothing is sent: each draft is
- * reviewed and sent from the composer like any other. Clients without a
- * contact address are listed so they can be fixed, then skipped.
+ * templates in prospect-templates.ts. Two modes: the first contact, for
+ * clients not yet written to, and the relance, threaded under a first
+ * mail sent from here that got no answer. Nothing is sent: each draft is
+ * reviewed and sent from the composer like any other.
  */
 export function ProspectDraftsDialog({
   open,
@@ -61,7 +82,10 @@ export function ProspectDraftsDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const clients = useClients();
+  const timeline = useTimeline();
+  const [mode, setMode] = useState<Mode>("first");
   const [onlyProspects, setOnlyProspects] = useState(true);
+  const [afterDays, setAfterDays] = useState(RELANCE_DAYS_DEFAULT);
   const [contacts, setContacts] = useState<Map<number, Contact[]> | null>(null);
   const [excluded, setExcluded] = useState<Set<number>>(new Set());
   const [previewId, setPreviewId] = useState<number | null>(null);
@@ -98,27 +122,82 @@ export function ProspectDraftsDialog({
     };
   }, [open, clientKey]);
 
-  const { planned, missing } = useMemo(() => {
+  const entriesByClient = useMemo(() => {
+    const map = new Map<number, TimelineEntry[]>();
+    for (const e of timeline.data ?? []) {
+      const list = map.get(e.client_id);
+      if (list) list.push(e);
+      else map.set(e.client_id, [e]);
+    }
+    return map;
+  }, [timeline.data]);
+
+  const { planned, skipped } = useMemo(() => {
     const planned: Planned[] = [];
-    const missing: Client[] = [];
-    if (!contacts) return { planned, missing };
+    const skipped: Skipped = {};
+    const skip = (why: string, c: Client) => {
+      skipped[why] = [...(skipped[why] ?? []), c];
+    };
+    if (!contacts || !timeline.data) return { planned, skipped };
+    const now = nowEpoch();
+
     for (const client of candidates) {
       const list = contacts.get(client.id) ?? [];
       const contact = pickRecipient(list);
-      if (!contact) {
-        missing.push(client);
+      const template = pickTemplate(client);
+      const greet = pickGreetingName(list);
+      const status = relanceStatus(
+        entriesByClient.get(client.id) ?? [],
+        afterDays,
+        now,
+      );
+
+      if (mode === "first") {
+        if (status.kind !== "never") {
+          skip("Déjà contacté depuis ici", client);
+          continue;
+        }
+        if (!contact) {
+          skip("Sans adresse e-mail", client);
+          continue;
+        }
+        planned.push({
+          client,
+          contact,
+          template,
+          ...renderTemplate(template, client, greet),
+        });
         continue;
       }
-      const template = pickTemplate(client);
+
+      if (status.kind === "never") continue; // first-contact material
+      if (status.kind === "recent") {
+        skip(`Envoyé il y a moins de ${afterDays} jours`, client);
+        continue;
+      }
+      if (status.kind === "moved") {
+        skip("Du nouveau depuis l'envoi", client);
+        continue;
+      }
+      if (status.kind === "relanced") {
+        skip("Déjà relancé", client);
+        continue;
+      }
+      if (!contact) {
+        skip("Sans adresse e-mail", client);
+        continue;
+      }
       planned.push({
         client,
         contact,
         template,
-        ...renderTemplate(template, client, pickGreetingName(list)),
+        subject: replySubject(status.sent.subject),
+        ...renderRelance(template, client, greet, status.sent.occurred_at),
+        after: status.sent,
       });
     }
-    return { planned, missing };
-  }, [candidates, contacts]);
+    return { planned, skipped };
+  }, [candidates, contacts, mode, afterDays, entriesByClient, timeline.data]);
 
   const selected = planned.filter((p) => !excluded.has(p.client.id));
   const preview =
@@ -140,11 +219,14 @@ export function ProspectDraftsDialog({
     // One at a time: each save is its own IMAP session, and OVH is not
     // fond of a dozen opened at once.
     for (const p of selected) {
+      const ref = p.after ? messageId(p.after.external_ref) : "";
       try {
         await mailbox.saveDraft({
           to: toAddress(p.contact),
           subject: p.subject,
           text: p.text,
+          inReplyTo: ref || undefined,
+          references: ref ? [ref] : undefined,
           clientId: p.client.id,
           contactId: p.contact.id,
         });
@@ -158,7 +240,7 @@ export function ProspectDraftsDialog({
     await revalidateMail();
     if (failed.length === 0) {
       toast.success(
-        `${done} brouillon${done > 1 ? "s" : ""} créé${done > 1 ? "s" : ""} dans « Brouillons »`,
+        `${pluralize(done, "brouillon")} créé${done > 1 ? "s" : ""} dans « Brouillons »`,
       );
       onOpenChange(false);
     } else {
@@ -169,7 +251,15 @@ export function ProspectDraftsDialog({
   };
 
   const busy = progress !== null;
-  const loading = clients.isLoading || (open && contacts === null);
+  const loading =
+    clients.isLoading || timeline.isLoading || (open && contacts === null);
+  const error = clients.error ?? timeline.error;
+
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    setExcluded(new Set());
+    setPreviewId(null);
+  };
 
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
@@ -177,29 +267,81 @@ export function ProspectDraftsDialog({
         <DialogHeader>
           <DialogTitle>Brouillons de prospection</DialogTitle>
           <DialogDescription>
-            Un brouillon par client, adressé à son contact principal, avec le
-            modèle qui correspond à son secteur. Rien n&apos;est envoyé : chaque
-            brouillon se relit et part depuis « Brouillons ». Relancer
-            l&apos;action crée de nouveaux brouillons, elle ne remplace pas les
-            anciens.
+            {mode === "first"
+              ? "Un premier message par client jamais contacté depuis ici, adressé à son contact principal, avec le modèle de son secteur."
+              : `Une relance par client écrit depuis ici il y a au moins ${afterDays} jours et resté sans suite, dans le fil du premier message.`}{" "}
+            Rien n&apos;est envoyé : chaque brouillon se relit et part depuis «
+            Brouillons ».
           </DialogDescription>
         </DialogHeader>
 
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="size-3.5 accent-[var(--primary)]"
-            checked={onlyProspects}
-            onChange={(e) => setOnlyProspects(e.target.checked)}
-            disabled={busy}
-          />
-          Uniquement les prospects
-        </label>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div
+            role="tablist"
+            aria-label="Type de message"
+            className="inline-flex shadow-[inset_0_0_0_1px_var(--input)]"
+          >
+            {(
+              [
+                ["first", "Premier contact"],
+                ["relance", "Relance"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={mode === value}
+                disabled={busy}
+                onClick={() => switchMode(value)}
+                className={cn(
+                  "px-3 py-1.5 font-mono text-[11px] tracking-[0.08em] uppercase transition-colors duration-200",
+                  mode === value
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:bg-[var(--fill-3)] hover:text-foreground",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-        {clients.error ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="size-3.5 accent-[var(--primary)]"
+              checked={onlyProspects}
+              onChange={(e) => setOnlyProspects(e.target.checked)}
+              disabled={busy}
+            />
+            Uniquement les prospects
+          </label>
+
+          {mode === "relance" ? (
+            <label className="flex items-center gap-2 text-sm">
+              Sans réponse depuis
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={afterDays}
+                onChange={(e) =>
+                  setAfterDays(
+                    Math.min(90, Math.max(1, Number(e.target.value) || 1)),
+                  )
+                }
+                disabled={busy}
+                className="tnum h-7 w-14 bg-[var(--fill-1)] px-2 text-center font-mono text-[12px] shadow-[inset_0_0_0_1px_var(--input)] outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+              />
+              jours
+            </label>
+          ) : null}
+        </div>
+
+        {error ? (
           <p className="text-sm text-destructive">
-            Clients inaccessibles :{" "}
-            {clients.error instanceof Error ? clients.error.message : "erreur"}
+            Données inaccessibles :{" "}
+            {error instanceof Error ? error.message : "erreur"}
           </p>
         ) : loading ? (
           <LoadingRows rows={6} />
@@ -242,7 +384,9 @@ export function ProspectDraftsDialog({
                             {p.client.name}
                           </span>
                           <span className="shrink-0 font-mono text-[10.5px] tracking-[0.12em] text-subtle uppercase">
-                            {p.template.label}
+                            {p.after
+                              ? `Envoyé le ${formatDate(p.after.occurred_at)}`
+                              : p.template.label}
                           </span>
                         </div>
                         <div className="truncate text-[13px] text-muted-foreground">
@@ -254,17 +398,19 @@ export function ProspectDraftsDialog({
                 })}
                 {planned.length === 0 ? (
                   <li className="px-3 py-6 text-center text-sm text-muted-foreground">
-                    Aucun client avec un contact joignable.
+                    {mode === "first"
+                      ? "Aucun client à contacter."
+                      : "Aucune relance à faire."}
                   </li>
                 ) : null}
               </ul>
-              {missing.length > 0 ? (
-                <p className="mt-3 text-xs text-muted-foreground">
-                  Sans adresse e-mail, ignoré
-                  {missing.length > 1 ? "s" : ""} :{" "}
-                  {missing.map((c) => c.name).join(", ")}
+              {Object.entries(skipped).map(([why, list]) => (
+                <p key={why} className="mt-3 text-xs text-muted-foreground">
+                  <span className="text-foreground">{why}</span>
+                  {" — "}
+                  {list.map((c) => c.name).join(", ")}
                 </p>
-              ) : null}
+              ))}
             </div>
 
             <div className="min-h-0">
@@ -303,7 +449,7 @@ export function ProspectDraftsDialog({
             <Sparkles />
             {busy
               ? `Création… ${progress}/${selected.length}`
-              : `Créer ${selected.length} brouillon${selected.length > 1 ? "s" : ""}`}
+              : `Créer ${pluralize(selected.length, mode === "first" ? "brouillon" : "relance")}`}
           </Button>
         </DialogFooter>
       </DialogContent>
