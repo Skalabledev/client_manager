@@ -19,6 +19,7 @@ import { revalidateMail, useClients } from "@/lib/hooks";
 import { mailbox } from "@/lib/mailbox";
 import {
   type ProspectTemplate,
+  pickGreetingName,
   pickRecipient,
   pickTemplate,
   renderTemplate,
@@ -37,6 +38,14 @@ type Planned = {
 
 const contactLabel = (c: Contact) =>
   `${c.first_name} ${c.last_name}`.trim() || c.email;
+
+/** "Mikael Quenin <m@ex.fr>", or the bare address for a generic inbox —
+ * "Contact général <contact@ex.fr>" is not a name anyone wants on a To. */
+const toAddress = (c: Contact) => {
+  const name = `${c.first_name} ${c.last_name}`.trim();
+  const generic = /contact|adresse|generi/i.test(`${name} ${c.role}`);
+  return name && !generic ? `${name} <${c.email.trim()}>` : c.email.trim();
+};
 
 /**
  * Writes one prospecting draft per client into « Brouillons », from the
@@ -94,7 +103,8 @@ export function ProspectDraftsDialog({
     const missing: Client[] = [];
     if (!contacts) return { planned, missing };
     for (const client of candidates) {
-      const contact = pickRecipient(contacts.get(client.id) ?? []);
+      const list = contacts.get(client.id) ?? [];
+      const contact = pickRecipient(list);
       if (!contact) {
         missing.push(client);
         continue;
@@ -104,7 +114,7 @@ export function ProspectDraftsDialog({
         client,
         contact,
         template,
-        ...renderTemplate(template, client, contact),
+        ...renderTemplate(template, client, pickGreetingName(list)),
       });
     }
     return { planned, missing };
@@ -132,7 +142,7 @@ export function ProspectDraftsDialog({
     for (const p of selected) {
       try {
         await mailbox.saveDraft({
-          to: `${contactLabel(p.contact)} <${p.contact.email.trim()}>`,
+          to: toAddress(p.contact),
           subject: p.subject,
           text: p.text,
           clientId: p.client.id,
