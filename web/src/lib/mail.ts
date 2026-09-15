@@ -10,6 +10,7 @@ import nodemailer from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer";
 
 import type {
+  DraftRef,
   MailAddress,
   MailAttachment,
   MailFolder,
@@ -158,13 +159,35 @@ const SENT_CANDIDATES = [
   "Sent Items",
   "Sent Messages",
 ];
+const DRAFTS_CANDIDATES = [
+  "Drafts",
+  "INBOX.Drafts",
+  "Brouillons",
+  "INBOX.Brouillons",
+];
 
-async function findSentFolder(client: ImapFlow): Promise<string | undefined> {
+async function findSpecialFolder(
+  client: ImapFlow,
+  use: "\\Sent" | "\\Drafts",
+  candidates: string[],
+): Promise<string | undefined> {
   const entries = await client.list();
-  const flagged = entries.find((e) => e.specialUse === "\\Sent");
+  const flagged = entries.find((e) => e.specialUse === use);
   if (flagged) return flagged.path;
   const paths = new Set(entries.map((e) => e.path));
-  return SENT_CANDIDATES.find((p) => paths.has(p));
+  return candidates.find((p) => paths.has(p));
+}
+
+const findSentFolder = (client: ImapFlow) =>
+  findSpecialFolder(client, "\\Sent", SENT_CANDIDATES);
+
+/** The Drafts folder, created if the mailbox has none — a fresh OVH box
+ * has one, but a draft must have somewhere to go regardless. */
+async function ensureDraftsFolder(client: ImapFlow): Promise<string> {
+  const found = await findSpecialFolder(client, "\\Drafts", DRAFTS_CANDIDATES);
+  if (found) return found;
+  const created = await client.mailboxCreate(DRAFTS_CANDIDATES[0]);
+  return created.path;
 }
 
 /** SELECT, with a folder that does not exist reported as such rather than
@@ -317,6 +340,13 @@ async function fetchSource(
   return row.source;
 }
 
+/** A private header we set on drafts, as a non-negative integer. */
+function headerInt(parsed: ParsedMail, name: string): number {
+  const v = parsed.headers.get(name.toLowerCase());
+  const n = typeof v === "string" ? Number(v) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
 function toMessage(
   folder: string,
   uid: number,
@@ -332,6 +362,8 @@ function toMessage(
   return {
     uid,
     folder,
+    clientId: headerInt(parsed, CLIENT_HEADER),
+    contactId: headerInt(parsed, CONTACT_HEADER),
     messageId: parsed.messageId ?? "",
     inReplyTo: parsed.inReplyTo ?? "",
     references,
@@ -417,14 +449,133 @@ function parseRecipients(raw: string | undefined, field: string): string[] {
   });
 }
 
+// A draft written from a client card remembers which one, as private
+// headers, so that sending it a week later still files it in that client's
+// timeline. Only drafts carry them; the sent mail is built without.
+const CLIENT_HEADER = "X-Skalable-Client";
+const CONTACT_HEADER = "X-Skalable-Contact";
+
+type Recipients = {
+  to?: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
+};
+
+function compose(
+  mail: OutgoingMail,
+  recipients: Recipients,
+  headers?: Record<string, string>,
+) {
+  const cfg = mailConfig();
+  return new MailComposer({
+    from: { name: cfg.fromName, address: cfg.address },
+    ...recipients,
+    subject: mail.subject,
+    text: mail.text,
+    inReplyTo: mail.inReplyTo || undefined,
+    references: mail.references?.length ? mail.references : undefined,
+    headers,
+  }).compile();
+}
+
+/** Deletes one message for good — no Trash detour. Only drafts go this
+ * way; the check keeps a wrong uid from taking a real mail with it. */
+async function deleteDraftIn(client: ImapFlow, ref: DraftRef): Promise<void> {
+  await openFolder(client, ref.folder, false);
+  const row = await client.fetchOne(
+    String(ref.uid),
+    { flags: true },
+    { uid: true },
+  );
+  if (!row) throw new MailNotFound("Brouillon introuvable");
+  if (!row.flags?.has("\\Draft")) {
+    throw new MailInputError("Ce message n'est pas un brouillon");
+  }
+  await client.messageDelete(String(ref.uid), { uid: true });
+}
+
+/**
+ * Files the mail in Drafts, replacing the previous version when there is
+ * one. IMAP cannot edit a message in place, so a re-save is append-then-
+ * delete and the draft gets a new uid every time; the returned ref is the
+ * one to use from then on. Recipients are not validated the way a send
+ * validates them, but the MIME builder keeps only what parses as an
+ * address — a bare "paul" typed as a placeholder does not survive.
+ */
+export async function saveDraft(
+  mail: OutgoingMail,
+  replace?: DraftRef,
+): Promise<DraftRef> {
+  const filled = [mail.to, mail.cc, mail.bcc, mail.subject, mail.text].some(
+    (v) => v?.trim(),
+  );
+  if (!filled) {
+    throw new MailInputError("Le brouillon est vide");
+  }
+
+  const headers: Record<string, string> = {};
+  if (mail.clientId) headers[CLIENT_HEADER] = String(mail.clientId);
+  if (mail.contactId) headers[CONTACT_HEADER] = String(mail.contactId);
+
+  const composed = compose(
+    mail,
+    {
+      to: mail.to || undefined,
+      cc: mail.cc || undefined,
+      bcc: mail.bcc || undefined,
+    },
+    headers,
+  );
+  const bytes = await composed.build();
+  const messageId = composed.messageId();
+
+  return withImap(async (client) => {
+    const folder = await ensureDraftsFolder(client);
+    const appended = await client.append(
+      folder,
+      bytes,
+      ["\\Draft", "\\Seen"],
+      new Date(),
+    );
+
+    // UIDPLUS servers (OVH included) return the uid; otherwise find the
+    // message we just wrote by its Message-ID.
+    let uid = appended ? (appended.uid ?? 0) : 0;
+    if (!uid) {
+      await openFolder(client, folder, true);
+      const found = await client.search(
+        { header: { "message-id": messageId } },
+        { uid: true },
+      );
+      if (Array.isArray(found) && found.length > 0) uid = found.at(-1) ?? 0;
+    }
+    if (!uid) throw new Error("Brouillon enregistré mais introuvable");
+
+    if (replace && !(replace.folder === folder && replace.uid === uid)) {
+      // The old version is superseded; if it is already gone, so much the
+      // better.
+      await deleteDraftIn(client, replace).catch((error) =>
+        console.error("previous draft not removed:", error),
+      );
+    }
+    return { folder, uid };
+  });
+}
+
+export async function deleteDraft(ref: DraftRef): Promise<void> {
+  await withImap((client) => deleteDraftIn(client, ref));
+}
+
 /**
  * Sends over SMTP, then files a copy in the Sent folder over IMAP — SMTP
  * alone leaves no trace, and a CRM whose "Envoyés" is empty is lying. The
  * copy is best-effort: the mail has gone by then, and failing the request
- * would make the caller send it again.
+ * would make the caller send it again. The same goes for removing the
+ * draft it was sent from.
  */
 export async function sendMail(
   mail: OutgoingMail,
+  draft?: DraftRef,
 ): Promise<{ messageId: string; filed: boolean }> {
   const cfg = mailConfig();
 
@@ -438,16 +589,7 @@ export async function sendMail(
   }
 
   // Build the MIME once so the bytes sent and the bytes filed are identical.
-  const composed = new MailComposer({
-    from: { name: cfg.fromName, address: cfg.address },
-    to,
-    cc,
-    bcc,
-    subject: mail.subject,
-    text: mail.text,
-    inReplyTo: mail.inReplyTo || undefined,
-    references: mail.references?.length ? mail.references : undefined,
-  }).compile();
+  const composed = compose(mail, { to, cc, bcc });
   const raw = await composed.build();
   const envelope = composed.getEnvelope();
   const messageId = composed.messageId();
@@ -469,9 +611,15 @@ export async function sendMail(
   try {
     await withImap(async (client) => {
       const sent = await findSentFolder(client);
-      if (!sent) return;
-      await client.append(sent, raw, ["\\Seen"], new Date());
-      filed = true;
+      if (sent) {
+        await client.append(sent, raw, ["\\Seen"], new Date());
+        filed = true;
+      }
+      if (draft) {
+        await deleteDraftIn(client, draft).catch((error) =>
+          console.error("mail sent but draft not removed:", error),
+        );
+      }
     });
   } catch (error) {
     console.error("mail sent but not filed in Sent:", error);
@@ -489,6 +637,55 @@ export function folderParam(value: string | null): string {
     throw new MailInputError("Dossier invalide");
   }
   return folder;
+}
+
+const str = (v: unknown, max: number, name: string): string => {
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "string") {
+    throw new MailInputError(`Champ « ${name} » invalide`);
+  }
+  if (v.length > max) throw new MailInputError(`Champ « ${name} » trop long`);
+  return v;
+};
+
+const optionalId = (v: unknown, name: string): number | undefined => {
+  if (v === undefined || v === null || v === 0) return undefined;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
+    throw new MailInputError(`Champ « ${name} » invalide`);
+  }
+  return v;
+};
+
+/** The composer's payload, as POSTed to /mailbox/send and /mailbox/drafts. */
+export function outgoingFromBody(body: Record<string, unknown>): OutgoingMail {
+  return {
+    to: str(body.to, 2000, "À"),
+    cc: str(body.cc, 2000, "Cc"),
+    bcc: str(body.bcc, 2000, "Cci"),
+    subject: str(body.subject, 998, "Objet"),
+    text: str(body.text, 200_000, "Message"),
+    inReplyTo: str(body.inReplyTo, 998, "In-Reply-To"),
+    references: Array.isArray(body.references)
+      ? body.references
+          .filter((r: unknown): r is string => typeof r === "string")
+          .slice(0, 50)
+      : [],
+    clientId: optionalId(body.clientId, "clientId"),
+    contactId: optionalId(body.contactId, "contactId"),
+  };
+}
+
+/** An optional `{ folder, uid }` in a request body. */
+export function draftRefFromBody(value: unknown): DraftRef | undefined {
+  if (value === undefined || value === null) return undefined;
+  const v = value as { folder?: unknown; uid?: unknown };
+  if (typeof v !== "object" || typeof v.folder !== "string") {
+    throw new MailInputError("Brouillon invalide");
+  }
+  return {
+    folder: folderParam(v.folder),
+    uid: intParam(String(v.uid), "uid"),
+  };
 }
 
 export function intParam(value: string | null | undefined, name: string) {
