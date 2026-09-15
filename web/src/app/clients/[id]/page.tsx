@@ -16,6 +16,7 @@ import { toast } from "sonner";
 
 import { ClientDialog } from "@/components/clients/client-dialog";
 import { ContactDialog } from "@/components/clients/contact-dialog";
+import { StateHelp, StatesHelp } from "@/components/clients/state-help";
 import { TimelineComposer } from "@/components/clients/timeline-composer";
 import {
   EmptyState,
@@ -168,7 +169,12 @@ export default function ClientDetailPage() {
           </span>
         }
         title={c.name}
-        subtitle={<StateBadge state={c.state} />}
+        subtitle={
+          <span className="inline-flex items-center gap-2">
+            <StateBadge state={c.state} />
+            <StateHelp state={c.state} />
+          </span>
+        }
         actions={
           <>
             {mailTo ? (
@@ -223,6 +229,7 @@ export default function ClientDetailPage() {
             value={c.state}
             onChange={(v) => changeState(v as ClientState)}
             className="w-44"
+            help={<StatesHelp />}
             options={CLIENT_STATES.map((s) => ({
               value: s.value,
               label: s.label,

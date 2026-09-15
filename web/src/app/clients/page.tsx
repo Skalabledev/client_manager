@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 
 import { ClientDialog } from "@/components/clients/client-dialog";
+import { StatesHelp } from "@/components/clients/state-help";
 import {
   EmptyState,
   ErrorState,
@@ -110,6 +111,7 @@ export default function ClientsPage() {
                 value={state}
                 onChange={setState}
                 className="w-44"
+                help={<StatesHelp />}
                 options={[
                   { value: "all", label: "Tous les statuts" },
                   ...CLIENT_STATES.map((s) => ({
