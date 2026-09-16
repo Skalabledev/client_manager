@@ -3,28 +3,10 @@
 import useSWR, { mutate as globalMutate } from "swr";
 import { api } from "./api";
 import { settingValue } from "./derive";
+import { K } from "./keys";
 import { MailboxError, mailbox } from "./mailbox";
 
-// Cache keys are plain strings so any mutation can invalidate exactly what it
-// touched. Trust gives each entity its own database with no cascade, so a
-// write to one entity never invalidates another's list — except through the
-// derived dashboard views, which read several at once.
-export const K = {
-  stages: "stages",
-  clients: "clients",
-  archivedClients: "clients:archived",
-  tags: "tags",
-  timeline: "timeline",
-  reminders: "reminders",
-  settings: "settings",
-  clientContacts: (id: number) => `client:${id}:contacts`,
-  clientTimeline: (id: number) => `client:${id}:timeline`,
-  clientReminders: (id: number) => `client:${id}:reminders`,
-  clientTags: (id: number) => `client:${id}:tags`,
-  mailFolders: "mail:folders",
-  mailPage: (folder: string, offset: number) => `mail:${folder}:${offset}`,
-  mailMessage: (folder: string, uid: number) => `mail:${folder}:msg:${uid}`,
-} as const;
+export { K } from "./keys";
 
 export const useStages = () => useSWR(K.stages, api.stages.list);
 export const useClients = () => useSWR(K.clients, api.clients.list);
