@@ -13,6 +13,7 @@ import { fromDateInput, nowEpoch } from "../format";
 import { K, MAIL_TOUCH } from "../keys";
 import {
   getMessage,
+  listFolders,
   listMessages,
   MailInputError,
   MailNotConfigured,
@@ -614,11 +615,33 @@ export function createCrmTools(touched: Touched) {
 
   // --- mail ----------------------------------------------------------------
 
+  const listMailFolders = tool(
+    "crm_list_folders",
+    "Les dossiers de la boîte contact@skalable.fr, avec leur rôle (inbox, sent, drafts, archive, junk, trash, other) et leur nombre de messages. Le `path` est ce que crm_list_mail attend en `folder` — les noms varient d'un serveur à l'autre (« Drafts », « INBOX.Drafts », « Brouillons »…), alors lis-les ici plutôt que de les deviner.",
+    {},
+    async () =>
+      guard(async () => {
+        const folders = await listFolders();
+        return ok(
+          folders.map((f) => ({
+            path: f.path,
+            name: f.name,
+            role: f.role,
+            total: f.total,
+            unseen: f.unseen,
+          })),
+        );
+      }),
+    { annotations: { readOnlyHint: true } },
+  );
+
   const listMail = tool(
     "crm_list_mail",
-    "Les messages d'un dossier de la boîte contact@skalable.fr, du plus récent au plus ancien.",
+    "Les messages d'un dossier de la boîte contact@skalable.fr, du plus récent au plus ancien. Chaque message donne l'expéditeur et les destinataires ; dans « Brouillons » ou « Envoyés » c'est `to` qui dit à quel client il s'adresse.",
     {
-      folder: text("Dossier IMAP, INBOX par défaut"),
+      folder: text(
+        "Chemin du dossier tel que le donne crm_list_folders (INBOX par défaut)",
+      ),
       offset: count("Décalage dans la liste"),
     },
     async (args) =>
@@ -634,6 +657,7 @@ export function createCrmTools(touched: Touched) {
             uid: m.uid,
             subject: m.subject,
             from: m.from.map((a) => a.address),
+            to: m.to.map((a) => a.address),
             date: m.date,
             seen: m.seen,
           })),
@@ -781,6 +805,7 @@ export function createCrmTools(touched: Touched) {
     createReminder,
     completeReminder,
     tagClient,
+    listMailFolders,
     listMail,
     readMail,
     draftMail,
@@ -827,6 +852,7 @@ export const AUTO_APPROVED = [
   "crm_create_reminder",
   "crm_complete_reminder",
   "crm_tag_client",
+  "crm_list_folders",
   "crm_list_mail",
   "crm_read_mail",
   "crm_draft_mail",

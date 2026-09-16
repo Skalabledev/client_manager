@@ -24,6 +24,7 @@ const NAMES: Record<string, string> = {
   crm_create_reminder: "Création d'un rappel",
   crm_complete_reminder: "Rappel marqué comme fait",
   crm_tag_client: "Pose d'un tag",
+  crm_list_folders: "Lecture des dossiers de la messagerie",
   crm_list_mail: "Lecture de la messagerie",
   crm_read_mail: "Lecture d'un message",
   crm_draft_mail: "Rédaction d'un brouillon",

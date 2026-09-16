@@ -360,7 +360,7 @@ thing that crosses a process boundary is JSON.
 
 | Path | |
 |---|---|
-| `web/src/lib/agent/crm-tools.ts` | the 24 tools |
+| `web/src/lib/agent/crm-tools.ts` | the 25 tools |
 | `web/src/lib/agent/run.ts` | spawns `claude -p`, parses its stream — **the seam** |
 | `web/src/lib/agent/tool.ts` | `tool()`, the schema and the validation |
 | `web/src/lib/agent/config.ts` | credentials, the subprocess environment |
