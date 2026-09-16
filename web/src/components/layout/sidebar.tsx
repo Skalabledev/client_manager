@@ -8,6 +8,7 @@ import {
   LogOut,
   Mail,
   Settings,
+  Sparkles,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -21,6 +22,7 @@ const NAV = [
   { href: "/pipeline", label: "Pipeline", icon: KanbanSquare },
   { href: "/rappels", label: "Rappels", icon: Bell },
   { href: "/messagerie", label: "Messagerie", icon: Mail },
+  { href: "/assistant", label: "Assistant", icon: Sparkles },
   { href: "/reglages", label: "Réglages", icon: Settings },
 ];
 

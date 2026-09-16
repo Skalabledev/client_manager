@@ -24,8 +24,26 @@ Environment=NODE_ENV=production
 Environment=PORT=3011
 Environment=HOSTNAME=127.0.0.1
 
-# SESSION_SECRET and APP_PASSWORD_HASH. Deliberately a different file from the
-# API's: the dashboard has no business holding database credentials.
+# The assistant's tools call the Trust API from the server, where the /api/*
+# rewrite does not apply. The rewrite's own target is baked in at build time;
+# this is read at runtime, so it has to be stated here as well.
+Environment=API_ORIGIN=http://127.0.0.1:3010
+
+# Where the `claude` binary keeps its credentials and its session transcripts.
+# It cannot be the default ~/.claude: ProtectHome=read-only below makes that
+# unwritable, and the CLI would fail to record the transcript that resuming a
+# conversation reads back. ReadWritePaths punches the one hole it needs.
+Environment=CLAUDE_CONFIG_DIR=/srv/client-manager/shared/agent
+ReadWritePaths=/srv/client-manager/shared/agent
+
+# Each assistant turn is a `claude -p` subprocess. Nothing is bundled with
+# the app: the CLI is installed on the box once (DEPLOYMENT.md section 9) and
+# this is where the dashboard finds it.
+Environment=CLAUDE_CLI_PATH=/usr/local/bin/claude
+
+# SESSION_SECRET, APP_PASSWORD_HASH, the MAIL_* pair and the assistant's
+# CLAUDE_CODE_OAUTH_TOKEN. Deliberately a different file from the API's: the
+# dashboard has no business holding database credentials.
 EnvironmentFile=/srv/client-manager/shared/web-env
 
 ExecStart=/usr/bin/node server.js

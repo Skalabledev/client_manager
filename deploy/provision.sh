@@ -191,10 +191,45 @@ else
     echo "# MAIL_IMAP_HOST/PORT/TLS, MAIL_SMTP_HOST/PORT/TLS."
     echo "MAIL_ADDRESS="
     echo "MAIL_PASSWORD="
+    echo ""
+    echo "# The assistant. A long-lived token from \`claude setup-token\`, so"
+    echo "# the model is billed against the Claude subscription rather than an"
+    echo "# API key. deploy/set-agent-token.sh fills it in without the token"
+    echo "# touching a shell history. Left EMPTY, the Assistant screen says so"
+    echo "# and everything else works as before."
+    echo "#"
+    echo "# Do NOT add ANTHROPIC_API_KEY next to it unless you mean to pay that"
+    echo "# way: the CLI prefers a key over the token whenever one is present."
+    echo "CLAUDE_CODE_OAUTH_TOKEN="
   } | sudo tee "$WEB_ENV" >/dev/null
   sudo chown "${APP_USER}:${APP_USER}" "$WEB_ENV"
   sudo chmod 600 "$WEB_ENV"
   ok "wrote web-env (0600)"
+fi
+
+# --- the assistant ----------------------------------------------------------
+#
+# Two things it needs that the release cannot carry: a writable directory (the
+# web unit runs with ProtectHome=read-only, so the CLI's default ~/.claude is
+# not available for credentials or session transcripts), and the `claude`
+# binary itself — each turn is a `claude -p` subprocess, and nothing is
+# bundled with the app.
+AGENT_DIR="${REMOTE_ROOT}/shared/agent"
+if [ -d "$AGENT_DIR" ]; then
+  ok "agent config dir already exists"
+else
+  sudo mkdir -p "$AGENT_DIR"
+  sudo chown "${APP_USER}:${APP_USER}" "$AGENT_DIR"
+  sudo chmod 700 "$AGENT_DIR"
+  ok "created ${AGENT_DIR} (0700)"
+fi
+
+if command -v claude >/dev/null 2>&1; then
+  ok "claude CLI already installed ($(claude --version 2>/dev/null | head -1))"
+else
+  warn "claude CLI not installed — the Assistant screen will not work"
+  warn "install it, then: sudo ln -s \"\$(command -v claude)\" /usr/local/bin/claude"
+  warn "and authorise it with: ./deploy/set-agent-token.sh"
 fi
 
 # The old basic-auth file is obsolete now that the app authenticates itself.

@@ -25,11 +25,14 @@ import { isValidSessionToken, SESSION_COOKIE } from "@/lib/session";
 //      portal outage cannot lock every tool at once.
 // The local check runs first only because it is cheaper, not because it ranks.
 
-const PUBLIC_PATHS = ["/login", "/auth/login", "/auth/logout"];
+// /agent/mcp is the assistant's own subprocess calling back for its tools. It
+// has no cookie; it authenticates with a per-turn secret and is refused
+// outright when it arrives through nginx — see the route.
+const PUBLIC_PATHS = ["/login", "/auth/login", "/auth/logout", "/agent/mcp"];
 
 // Prefixes only ever called from JavaScript, never navigated to. They get a
 // JSON status instead of a redirect to the login page.
-const XHR_PREFIXES = ["/api/", "/mailbox/"];
+const XHR_PREFIXES = ["/api/", "/mailbox/", "/agent/"];
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;

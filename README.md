@@ -81,7 +81,7 @@ no migrations, and the generated SQL will fail against a stale table.
 | `dev-setup/docker-compose.yml` | Local postgres on `:5436`. |
 | `web/` | Next.js dashboard. The only hand-written application code. |
 | `dev.sh` | Start / stop / reset / test the whole stack. |
-| `deploy/` | Server provisioning, systemd units, nginx site, release script, `set-password.sh` / `set-mail.sh`. |
+| `deploy/` | Server provisioning, systemd units, nginx site, release script, `set-password.sh` / `set-mail.sh` / `set-agent-token.sh`. |
 | `.github/workflows/deploy.yml` | Builds both halves and ships them to the VPS. |
 | `DEPLOYMENT.md` | How the deploy works, and what to set up once. |
 | `scripts/smoke.sh` | Asserts a status code for all 41 routes plus `/app` and a 404 case. |
@@ -227,7 +227,8 @@ curl 'localhost:3000/clients?limit=20&offset=0&deleted=0'
 jour, pipeline, activité récente, clients à relancer), **Clients** (list with
 search and filters), **fiche client** (aperçu / historique / contacts /
 rappels), **Pipeline** (kanban, drag to move), **Rappels**, **Messagerie**
-(the `contact@skalable.fr` inbox — read, reply, send), **Réglages**.
+(the `contact@skalable.fr` inbox — read, reply, send), **Assistant** (a chat
+that reads and writes the CRM through tools), **Réglages**.
 
 The browser never talks to `:3000` directly. The generated axum server sends
 no CORS headers, so `web/next.config.ts` rewrites `/api/*` to it and every
@@ -341,6 +342,81 @@ Configuration is two environment variables, `MAIL_ADDRESS` and
 see [DEPLOYMENT.md](DEPLOYMENT.md) section 8). Unset, the screen explains
 what to add and everything else is unaffected.
 
+### The assistant
+
+**Assistant** is a chat that does the CRM's work by calling tools rather than
+by generating SQL or driving the UI. « Ajoute Boulangerie Martin à Lyon,
+cherche ce qu'ils font, et prépare un premier contact » is three tool calls and
+a web search.
+
+Each turn is a **`claude -p` subprocess** — the same binary the CLI is, in
+print mode, streaming `stream-json` back on stdout. Nothing is bundled and no
+API key is involved: the subprocess resolves its own credentials, so the whole
+thing is paid for by the Claude subscription. The tools reach it the other way
+round. The subprocess is handed `--mcp-config` pointing at **this server's own
+`/agent/mcp` endpoint** over loopback, so the tools still run in-process —
+`crm_draft_mail` calls `saveDraft()` from `mail.ts` directly — and the only
+thing that crosses a process boundary is JSON.
+
+| Path | |
+|---|---|
+| `web/src/lib/agent/crm-tools.ts` | the 24 tools |
+| `web/src/lib/agent/run.ts` | spawns `claude -p`, parses its stream — **the seam** |
+| `web/src/lib/agent/tool.ts` | `tool()`, the schema and the validation |
+| `web/src/lib/agent/config.ts` | credentials, the subprocess environment |
+| `web/src/lib/agent/prompt.ts` | the French system prompt |
+| `web/src/lib/agent/events.ts` | `AgentEvent`, the contract with the route and the UI |
+| `web/src/app/agent/chat/route.ts` | `POST`, answers Server-Sent Events |
+| `web/src/app/agent/mcp/route.ts` | the MCP server the subprocess calls into |
+| `web/src/app/agent/approve/route.ts` | answers one confirmation |
+| `web/src/components/agent/` | the chat |
+
+`run.ts` is a seam on purpose. Everything else speaks `AgentEvent`, so a
+different runtime — the Agent SDK, say, which is what the first version used —
+is a rewrite of that one file.
+
+**What it may do.** Reads are free. Creating a client, a contact, a note, a
+reminder or a tag happens directly. Archiving and the three deletes stop and
+ask, in the chat, before anything is written: Claude Code is started with
+`--permission-prompt-tool` naming an MCP tool of ours, which pushes an
+`approval` event onto the stream and waits for `/agent/approve`. And **it
+cannot send mail** — `crm_draft_mail` writes into « Brouillons » and there is
+no send tool at all, which is the same rule « Prospection » already follows.
+
+Five things about it are worth knowing before changing it:
+
+- **Stage and state changes go through `actions-core.ts`**, not
+  `crm_update_client`, because they owe the paired `kind: "system"` timeline
+  entry. Nothing runs server-side when a row changes, so an agent that writes
+  the client row alone leaves no trace of the decision. That is why
+  `actions.ts` was split: the writes are shared with the pipeline board, the
+  SWR invalidation is not.
+- **The four destructive tools are absent from `--allowedTools`.** An entry
+  there is approved *before* the permission prompt is consulted, so a
+  `mcp__crm__*` wildcard silently turns every confirmation into a yes. For the
+  same reason the permission mode is `default` and not `dontAsk` — `dontAsk`
+  denies anything that would prompt, and the confirmation *is* the prompt.
+- **`/agent/mcp` has no cookie.** The caller is a subprocess. It authenticates
+  with a 192-bit secret minted per turn — which is also how a request finds
+  *its* run, and with it the tool set whose `touched` collector belongs to this
+  turn — and it refuses any request whose `X-Forwarded-For` chain names an
+  address that is not loopback, which is every request from outside the box.
+- **Every write tool records what it touched**, and the turn ends with one
+  `invalidate` event naming the SWR keys. Without it the agent adds a client
+  and the list beside the chat keeps showing the old one, which reads as the
+  agent having failed.
+- **`--restricted`** is what keeps a hook or an MCP server in `~/.claude`
+  from steering this: it ignores the user's settings files and removes every
+  code-running tool. `WebSearch` and `WebFetch` are named back in with
+  `--tools`.
+
+Configuration is the `claude` binary on the machine and one environment
+variable, `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (`web/.env.local`
+locally, `shared/web-env` on the server — see [DEPLOYMENT.md](DEPLOYMENT.md)
+section 9). Unset, the screen says so and everything else is unaffected.
+Locally it is not even needed: an interactive `claude` login leaves
+credentials the subprocess finds on its own.
+
 ## Deliberate gaps
 
 - **The API itself is unauthenticated.** Every Trust route is open; the gate
@@ -354,3 +430,9 @@ what to add and everything else is unaffected.
 - **No cascade.** Deleting a client's row does not touch its contacts,
   timeline or reminders — separate databases, no foreign keys. Archiving
   (`deleted: 1`) is the intended path and leaves everything in place.
+- **The assistant's conversations are not in the CRM.** The transcript is the
+  CLI's, on disk under `CLAUDE_CONFIG_DIR`; the browser keeps only the session
+  id, so a reload starts a fresh chat. Anything worth keeping is written to the
+  client's timeline, which is where this app says the record lives. A
+  `conversations` entity would mean a `.tr` change and a `schema.sql`
+  migration.

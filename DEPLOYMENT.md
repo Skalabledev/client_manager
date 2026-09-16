@@ -305,3 +305,93 @@ Two things to keep in mind:
 
 The mailbox is not backed up by section 7 — it lives at OVH, not in Postgres.
 
+
+---
+
+## 9. The assistant
+
+The **Assistant** screen is a chat that reads and writes the CRM through
+tools. Each turn is a `claude -p` subprocess — the same binary the CLI is —
+which is what makes the subscription pay for it instead of an API key.
+
+Three things have to be true on the box, and `provision.sh` only arranges two
+of them.
+
+### a. The `claude` binary
+
+Nothing is bundled with the app. The server needs Claude Code installed, once:
+
+```bash
+ssh ubuntu@51.68.220.148
+curl -fsSL https://claude.ai/install.sh | bash
+sudo ln -sf "$(command -v claude)" /usr/local/bin/claude
+```
+
+`/usr/local/bin/claude` is the path the unit passes as `CLAUDE_CLI_PATH`.
+Point it elsewhere by editing that line. The same goes for a development
+machine: `pnpm dev` finds `claude` on `PATH`, or wherever `CLAUDE_CLI_PATH`
+says.
+
+### b. A writable directory
+
+The web unit runs with `ProtectHome=read-only`, so the CLI's default
+`~/.claude` is not writable — and it needs somewhere to keep both credentials
+and the session transcript that a follow-up message resumes from. The unit
+sets `CLAUDE_CONFIG_DIR=/srv/client-manager/shared/agent` and grants it with
+`ReadWritePaths=`; `provision.sh` creates it 0700.
+
+Forgetting this does not fail loudly. The first message works and every
+follow-up starts a fresh conversation, because there is no transcript to
+resume.
+
+### c. The token
+
+```bash
+claude setup-token          # on your laptop — needs a browser
+ssh ubuntu@51.68.220.148
+cd ~/client_manager && ./deploy/set-agent-token.sh
+```
+
+It prompts for the token (so it never enters a shell history), writes
+`CLAUDE_CODE_OAUTH_TOKEN` into `/srv/client-manager/shared/web-env`, and
+restarts the dashboard. Until it is set, `/assistant` answers « Assistant non
+configuré » and the rest of the dashboard is unaffected.
+
+| Variable | Default | |
+|---|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | — | the subscription token from `claude setup-token` |
+| `CLAUDE_CLI_PATH` | `/usr/local/bin/claude` (unit) / `claude` on PATH | the binary to spawn |
+| `CLAUDE_CONFIG_DIR` | `/srv/client-manager/shared/agent` | set in the unit |
+| `API_ORIGIN` | `http://127.0.0.1:3010` | set in the unit — the tools call Trust server-side, where the `/api/*` rewrite does not apply |
+| `AGENT_SELF_ORIGIN` | `http://127.0.0.1:$PORT` | where the subprocess reaches `/agent/mcp`; the default is right unless the dashboard listens elsewhere |
+
+Things to keep in mind:
+
+- **`ANTHROPIC_API_KEY` beats the token.** In print mode the CLI uses an API
+  key whenever one is present, so a stray key in `web-env` silently bills the
+  wrong account. `set-agent-token.sh` refuses to run while one is set, and
+  `web/src/lib/agent/config.ts` builds the subprocess environment from nothing
+  rather than inheriting this process's, so only the one chosen credential is
+  passed down.
+- **The token expires after about a year, silently.** The symptom is
+  `/assistant` starting to answer « Assistant non configuré ». Mint a new one
+  and re-run the script.
+- **Anthropic's terms.** Offering claude.ai login or its rate limits *to a
+  product's users* needs prior approval. A dashboard you sign into yourself is
+  ordinary personal use; if the portal ever grants this tool to clients, that
+  is the point to move to an API key — which is the same code path, just the
+  other variable.
+- **The subprocess calls back into the dashboard.** `/agent/mcp` is the MCP
+  server it uses for its tools, reached over loopback on the dashboard's own
+  port with a per-turn bearer token. It refuses anything whose
+  `X-Forwarded-For` names a non-loopback address, which is everything nginx
+  proxies from outside — so it is not reachable from the internet even though
+  `proxy.ts` lets it through without a cookie.
+- **nginx buffers by default**, which would hold every event until the turn
+  ended. The `location /agent/` block turns that off and raises the read
+  timeout to 15 minutes, because a confirmation holds the stream open until
+  somebody clicks. It still goes through the Next server, so `proxy.ts` gates
+  it like every other path.
+- The assistant **never sends mail**. It writes drafts into « Brouillons » and
+  that is the whole of its outbound capability — there is no send tool for it
+  to reach for.
