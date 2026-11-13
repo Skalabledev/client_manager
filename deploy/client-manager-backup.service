@@ -11,7 +11,10 @@
 # hashes (without them a restore leaves client_manager unable to log in with
 # the password in shared/env), and `postgres` reaches the cluster by peer
 # authentication over the local socket, so no password is stored anywhere for
-# this. Root is not needed at any point.
+# this. Root is not needed at any point. The off-box credentials in
+# /etc/skalable/backup-remote/ (shared with the Communication app's backup)
+# are readable through the `skalable-backup` group, given to this unit only
+# (SupplementaryGroups below, not /etc/group).
 
 [Unit]
 Description=Client Manager Postgres backup (pg_dumpall)
@@ -26,11 +29,17 @@ After=time-sync.target
 Type=oneshot
 User=postgres
 Group=postgres
+# skalable-backup: read /etc/skalable/backup-remote/ (rclone.conf, ssh key).
+SupplementaryGroups=skalable-backup
 UMask=0077
 
-# Optional and not in git: retention and the off-box destination. Missing is
-# fine (the leading "-"): every setting has a default and no copy is made.
-# Root-owned outside /srv, so the deploy user cannot rewrite what runs here.
+# Optional and not in git; missing is fine (the leading "-"): every setting
+# has a default and no off-box copy is made. Both are root-owned 0600 outside
+# /srv, read by systemd itself before it drops to postgres, so the deploy user
+# cannot rewrite what runs here. The second overrides the first: shared
+# off-box settings first (also read by communication-backup.service), this
+# app's own last.
+EnvironmentFile=-/etc/skalable/backup-remote.env
 EnvironmentFile=-/etc/client-manager/backup-env
 
 ExecStart=/usr/local/sbin/client-manager-backup
@@ -42,7 +51,7 @@ TimeoutStartSec=1h
 
 # --- hardening ---
 # The only place it writes. The off-box tool's config and keys
-# (/etc/client-manager/backup-remote) are read-only to it.
+# (/etc/skalable/backup-remote) are read-only to it.
 ReadWritePaths=/var/backups/client-manager
 # rclone wants a cache directory; the private /tmp is the writable one.
 Environment=XDG_CACHE_HOME=/tmp

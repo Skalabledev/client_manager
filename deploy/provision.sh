@@ -14,7 +14,8 @@
 #   3. applies schema.sql + seed.sql, once
 #   4. creates /srv/client-manager/{releases,shared} and shared/env
 #   5. installs both systemd units, and the nightly Postgres backup (its
-#      timer, unit, script, /etc/client-manager and /var/backups/client-manager)
+#      timer, unit, script, /etc/client-manager, the shared /etc/skalable and
+#      /var/backups/client-manager)
 #   6. installs the nginx site and the basic-auth password file
 #
 # It deliberately does NOT run certbot: that needs DNS for the subdomain to
@@ -197,45 +198,88 @@ rm -f "$sudoers_tmp"
 #
 # Nothing below lives where ${APP_USER} can write (/srv/client-manager is
 # theirs, chown -R'd above):
-#   /var/backups/client-manager   the dumps — postgres 0700, files 0600
-#   /etc/client-manager/backup-env  settings — root 0600, read by systemd
-#   /etc/client-manager/backup-remote  off-box tool config and keys —
-#       root:postgres 0750, files 0640: postgres reads them, cannot change them
+#   /var/backups/client-manager       the dumps — postgres 0700, files 0600
+#   /etc/client-manager/backup-env    this app's settings — root 0600
+#   /etc/skalable/                    shared by every Skalable app's backup
+#                                     — root:root 0755
+#   /etc/skalable/backup-remote.env   shared off-box settings — root 0600
+#   /etc/skalable/backup-remote/      off-box tool config and keys —
+#       root:skalable-backup 0750, files 0640: the backup reads, cannot change
+# The two env files are read by systemd itself (EnvironmentFile) as root,
+# before it drops to postgres, so they need no group. skalable-backup has no
+# member in /etc/group: the unit grants it for its run only. The
+# communication backup uses the same /etc/skalable files and the same group,
+# and its provision.sh sets them up the same way: either may run first.
+sudo groupadd --system -f skalable-backup
 sudo install -d -m 700 -o postgres -g postgres /var/backups/client-manager
-sudo install -d -m 755 -o root -g root /etc/client-manager
-sudo install -d -m 750 -o root -g postgres /etc/client-manager/backup-remote
-sudo find /etc/client-manager/backup-remote -mindepth 1 -type f \
-  -exec chown root:postgres {} + -exec chmod 640 {} +
-ok "/var/backups/client-manager (postgres 0700), /etc/client-manager/backup-remote (root:postgres 0750)"
+sudo install -d -m 755 -o root -g root /etc/client-manager /etc/skalable
+sudo install -d -m 750 -o root -g skalable-backup /etc/skalable/backup-remote
+sudo find /etc/skalable/backup-remote -mindepth 1 -type f \
+  -exec chown root:skalable-backup {} + -exec chmod 640 {} +
+ok "/var/backups/client-manager (postgres 0700), /etc/skalable/backup-remote (root:skalable-backup 0750)"
 
-BACKUP_ENV=/etc/client-manager/backup-env
-if sudo test -f "$BACKUP_ENV"; then
-  ok "backup-env already exists — contents left untouched"
+# Never overwritten: these are edited by hand once created. The shared one may
+# also have been written by the communication provision first; its content is
+# the same, word for word, in both repositories.
+REMOTE_ENV=/etc/skalable/backup-remote.env
+if sudo test -f "${REMOTE_ENV}"; then
+  ok "${REMOTE_ENV} exists, left alone"
 else
-  {
-    echo "# Read by client-manager-backup.service (systemd EnvironmentFile)."
-    echo "# Not in git. Every value is optional; see DEPLOYMENT.md section 7."
-    echo "# One KEY=value per line; avoid \$, quotes and backslashes in values."
-    echo "#"
-    echo "# Dumps kept on this server, newest first."
-    echo "BACKUP_KEEP=14"
-    echo "#"
-    echo "# Off-box copy of each new dump. EMPTY = no copy, and no error."
-    echo "# Setting it REQUIRES BACKUP_AGE_RECIPIENT (an age public key, age1...):"
-    echo "# the copy is encrypted to it, and refused without it."
-    echo "# rclone: BACKUP_REMOTE=<remote>:<path>, with RCLONE_CONFIG below."
-    echo "# rsync:  BACKUP_REMOTE=user@host:/path, BACKUP_TOOL=rsync, and"
-    echo "#         BACKUP_SSH=ssh -i /etc/client-manager/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/client-manager/backup-remote/known_hosts"
-    echo "BACKUP_REMOTE="
-    echo "BACKUP_AGE_RECIPIENT="
-    echo "BACKUP_TOOL=rclone"
-    echo "RCLONE_CONFIG=/etc/client-manager/backup-remote/rclone.conf"
-  } | sudo tee "$BACKUP_ENV" >/dev/null
-  ok "wrote backup-env (no off-box copy configured)"
+  sudo tee "${REMOTE_ENV}" >/dev/null <<'REMOTEEOF'
+# Off-box copy of the nightly backups, shared by every Skalable app on this
+# box (communication-backup, client-manager-backup). Each app then reads its
+# own /etc/<app>/backup-env, which overrides anything here.
+# Read by systemd (EnvironmentFile): one KEY=value per line, no quotes, no $.
+# Not in git. See the DEPLOYMENT.md backup section of either repository.
+#
+# EMPTY BACKUP_REMOTE = no off-box copy, and no error.
+# Setting it REQUIRES BACKUP_AGE_RECIPIENT (an age public key, age1...): every
+# copy is encrypted to it, and refused without it. Keep the private key OFF
+# this server.
+# Each app writes into its own folder under it: <BACKUP_REMOTE>/communication/,
+# <BACKUP_REMOTE>/client-manager/.
+#
+# rclone: BACKUP_REMOTE=<remote>:<path>, e.g. b2:my-bucket/skalable
+# rsync:  BACKUP_REMOTE=user@host:/path/skalable, BACKUP_TOOL=rsync, and
+#         BACKUP_SSH=ssh -i /etc/skalable/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/skalable/backup-remote/known_hosts
+BACKUP_REMOTE=
+BACKUP_AGE_RECIPIENT=
+BACKUP_TOOL=rclone
+RCLONE_CONFIG=/etc/skalable/backup-remote/rclone.conf
+REMOTEEOF
+  ok "wrote ${REMOTE_ENV} (no off-box copy configured)"
 fi
-# Re-asserted on every run, whoever touched it since.
-sudo chown root:root "$BACKUP_ENV"
-sudo chmod 600 "$BACKUP_ENV"
+
+APP_ENV=/etc/client-manager/backup-env
+if sudo test -f "${APP_ENV}"; then
+  ok "${APP_ENV} exists, left alone"
+else
+  sudo tee "${APP_ENV}" >/dev/null <<'APPEOF'
+# Read by client-manager-backup.service (systemd EnvironmentFile), AFTER
+# /etc/skalable/backup-remote.env: anything set here wins over it.
+# One KEY=value per line, no quotes, no $. Not in git; every value is
+# optional. See DEPLOYMENT.md section 7.
+#
+# Dumps kept on this server, newest first.
+BACKUP_KEEP=14
+#
+# This app's folder under BACKUP_REMOTE (one plain name).
+#BACKUP_REMOTE_SUBDIR=client-manager
+#
+# To send this app somewhere else than the shared destination, set
+# BACKUP_REMOTE (and BACKUP_AGE_RECIPIENT, BACKUP_TOOL...) here.
+APPEOF
+  ok "wrote ${APP_ENV}"
+fi
+# A backup-env written by an earlier revision of this script set
+# BACKUP_REMOTE= (empty) itself, which silently overrides the shared file.
+if sudo grep -qx 'BACKUP_REMOTE=' "${APP_ENV}"; then
+  warn "${APP_ENV} sets BACKUP_REMOTE= (empty), which turns off the shared"
+  warn "off-box copy for this app: delete that line to use ${REMOTE_ENV}"
+fi
+# Re-asserted on every run, whoever touched them since.
+sudo chown root:root "${REMOTE_ENV}" "${APP_ENV}"
+sudo chmod 600 "${REMOTE_ENV}" "${APP_ENV}"
 
 sudo install -m 755 -o root -g root "${REPO}/deploy/backup.sh" /usr/local/sbin/client-manager-backup
 sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.service" /etc/systemd/system/
