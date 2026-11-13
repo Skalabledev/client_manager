@@ -118,9 +118,17 @@ cd ~/client_manager
 It installs Postgres, creates the eight databases from `dev-setup/schema.sql`,
 seeds the pipeline stages, writes `/srv/client-manager/shared/env` with a
 generated database password, installs both systemd units and the nightly
-backup timer (section 7), adds a narrowly scoped sudoers rule for what the
-deploy does with sudo (the two restarts, installing the units that ship with
-each release), and prompts for the basic-auth username and password.
+backup (section 7), adds a narrowly scoped sudoers rule for the two
+`systemctl restart` calls the deploy makes, and prompts for the basic-auth
+username and password.
+
+**The deploy never installs systemd units or scripts** — it only swaps the
+release and restarts the two services. A change to any file under `deploy/`
+that is not the release itself (the `*.service` / `*.timer` units,
+`backup.sh`, `nginx.conf`) reaches the server only when you pull and re-run
+`./deploy/provision.sh` there. Re-running it is safe: every step checks before
+it acts. This is deliberate: letting the deploy user stage files for root to
+install would hand root to that user, and to whatever holds the deploy key.
 
 It stops short of enabling the nginx site, because the site references a TLS
 certificate that does not exist yet and enabling it early would break `nginx
@@ -245,9 +253,9 @@ a fresh box produces the same shape.
 
 ## 7. Backups
 
-**Automated, nightly, on the server only.** The dumps are still on the same
-VPS as the database they protect: a lost or compromised box takes both. The
-off-box copy is built in but **off** until a destination is chosen — that
+**Automated, nightly, on the server only.** The dumps are on the same VPS as
+the database they protect: a lost or compromised box takes both. The off-box
+copy is built in, encrypted, and **off** until a destination is chosen — that
 choice is a pending follow-up, not done.
 
 ### How it works
@@ -255,30 +263,41 @@ choice is a pending follow-up, not done.
 | | |
 |---|---|
 | Timer | `client-manager-backup.timer` — every night at 03:15 (server time) + up to 15 min jitter, `Persistent=true` so a night missed by downtime runs at the next boot |
-| Job | `client-manager-backup.service`, `Type=oneshot`, runs `/usr/local/sbin/client-manager-backup` (= `deploy/backup.sh`) |
-| Runs as | `postgres` — see below |
-| Dump | `pg_dumpall --clean --if-exists \| gzip`: the **whole cluster**, i.e. the eight CRM databases, the roles (with password hashes), and anything else on it — `saas_portal` included |
-| Files | `/srv/client-manager/shared/backups/client-manager-<UTC timestamp>.sql.gz`, mode 0600, directory `postgres:postgres` 0700 |
-| Retention | newest **14** kept (`BACKUP_KEEP` in `shared/backup-env`) |
-| Settings | `/srv/client-manager/shared/backup-env`, root 0600, not in git, optional |
+| Job | `client-manager-backup.service`, `Type=oneshot`, runs `/usr/local/sbin/client-manager-backup` (= `deploy/backup.sh`) as `postgres` |
+| Dump | `pg_dumpall --clean --if-exists \| gzip`: the **whole cluster** — the eight CRM databases, the roles with their SCRAM password hashes, and anything else on it, `saas_portal` included |
+| Files | `/var/backups/client-manager/client-manager-<UTC timestamp>.sql.gz`, 0600, directory `postgres` 0700 |
+| Retention | newest **14** kept (`BACKUP_KEEP`); the dump just written is never the one deleted |
+| Settings | `/etc/client-manager/backup-env`, root 0600, not in git, every value optional |
+| Off-box config | `/etc/client-manager/backup-remote/`, `root:postgres` 0750, files 0640 |
+
+None of these paths is writable by `ubuntu`, which owns `/srv/client-manager`
+and holds the deploy key: it can neither read the dumps nor change what runs
+as `postgres`. `provision.sh` creates them and re-asserts their owners and
+modes on every run.
+
+**The deploy does not install or update any of this.** `provision.sh` does,
+and only it. After changing `backup.sh` or either unit, pull on the server and
+re-run `./deploy/provision.sh` (section 2b).
 
 A run writes to a hidden `.partial` file, checks it (`gzip -t`, plus
 pg_dumpall's "dump complete" footer, which a dump that stopped part-way
 lacks), fsyncs it, and only then renames it into place. `pipefail` means a
 failed `pg_dumpall` fails the run even though `gzip` succeeded. Any failure
-exits non-zero, so it shows in `systemctl status` / `--failed` and the reason
-is in the journal; a failed run never rotates out a good dump.
+exits non-zero, so it shows in `systemctl status` / `systemctl --failed` and
+the reason is in the journal; a failed run never rotates out a good dump.
+Nothing alerts you yet — see "Follow-ups" below.
 
 Why `postgres`: `pg_dumpall` needs a superuser to read the role password
-hashes — without them, a restore leaves `client_manager` unable to log in with
+hashes — without them a restore leaves `client_manager` unable to log in with
 the password in `shared/env`. `postgres` gets in by peer authentication over
 the local socket, so no database password is stored for the backup, and
-nothing runs as root. The unit is sandboxed (`ProtectSystem=strict`, writes
-only to `shared/backups` and `shared/backup-remote`).
+nothing runs as root. The unit is sandboxed: no capabilities, a system-call
+allow-list, `ProtectSystem=strict` with `/var/backups/client-manager` its only
+writable path.
 
-The units and the script ship with every release, like the communication
-app's timers: `remote-deploy.sh` installs whichever differ from what is live.
-`provision.sh` installs them the first time and creates the directories.
+**What a dump contains:** personal data of every client and contact (GDPR
+applies to every copy, wherever it lives) and the SCRAM hashes of every
+Postgres role. Treat a copy like the database itself.
 
 ### Run one now, check it
 
@@ -287,41 +306,56 @@ sudo systemctl start client-manager-backup.service      # blocks until done
 systemctl status client-manager-backup.service          # last run: success or the error
 journalctl -u client-manager-backup.service -n 50 --no-pager
 systemctl list-timers client-manager-backup.timer       # next and last run
-sudo ls -lh /srv/client-manager/shared/backups/
+sudo ls -lh /var/backups/client-manager/
 ```
 
 ### Restore
 
 A dump restores the **whole cluster**: `--clean` drops and recreates every
-database in it, the portal's `saas_portal` too. So everything that holds a
-connection stops first — a `DROP DATABASE` refuses while anyone is connected.
+database in it, the portal's `saas_portal` too. `DROP DATABASE` refuses while
+anyone is connected — and then every statement after it lands in the *old*
+database, on top of its data — so stop everything first and cut whatever
+connection is left.
 
 ```bash
-# 0. Pick the dump. Take a fresh one first, in case you need to undo this.
-sudo systemctl start client-manager-backup.service
-sudo ls -1t /srv/client-manager/shared/backups/
-DUMP=/srv/client-manager/shared/backups/client-manager-<stamp>.sql.gz
-sudo -u postgres gzip -t "$DUMP"
+# 0. Pick the dump to restore, BEFORE taking the safety copy below, so the
+#    copy is never the one you restore by mistake.
+sudo ls -1t /var/backups/client-manager/
+DUMP=/var/backups/client-manager/client-manager-<stamp>.sql.gz
+sudo -u postgres gzip -t "$DUMP" && echo ok
 
-# 1. Stop everything that talks to Postgres.
+# 1. Safety copy of the current state, in case you need to undo the restore.
+sudo systemctl start client-manager-backup.service
+
+# 2. Stop the backup timer (stopping the service as well aborts a run the
+#    timer might have just started), then everything that talks to Postgres.
+sudo systemctl stop client-manager-backup.timer client-manager-backup.service
 sudo systemctl stop client-manager-web client-manager-api saas-web
 
-# 2. Replay it. Connect to the `postgres` maintenance database: the dump drops
-#    and recreates the others. No ON_ERROR_STOP on purpose — the dump issues
-#    `DROP ROLE postgres` / `CREATE ROLE postgres`, which fail harmlessly
-#    while connected as postgres. pipefail so an unreadable or corrupt file
-#    fails the command instead of feeding psql nothing and exiting 0.
+# 3. Cut any connection still open (a psql left somewhere, a cron).
+sudo -u postgres psql -X -d postgres -c "SELECT pid, datname, usename, pg_terminate_backend(pid)
+  FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname IS NOT NULL AND datname <> 'postgres';"
+
+# 4. Replay it, connected to the `postgres` maintenance database (the dump
+#    drops and recreates the others). No ON_ERROR_STOP on purpose — the dump
+#    issues `DROP ROLE postgres` / `CREATE ROLE postgres`, which fail
+#    harmlessly while connected as postgres. pipefail so an unreadable or
+#    corrupt file fails the command instead of feeding psql nothing.
 sudo -u postgres bash -c "set -o pipefail; gunzip -c '$DUMP' | psql -X -q -d postgres" 2>&1 | tee /tmp/restore.log
 grep -i error /tmp/restore.log
 #    Expect exactly two lines, both about role postgres:
 #      ERROR:  current user cannot be dropped
 #      ERROR:  role "postgres" already exists
-#    Anything else: stop and read the log before restarting the services.
+#    Anything else (typically "database ... is being accessed by other
+#    users"): fix the cause — repeat step 3 — and replay the WHOLE dump
+#    again from step 4. That is safe: --clean drops and recreates
+#    everything it contains, so a second pass starts from scratch.
 
-# 3. Restart and smoke-test.
+# 5. Check, restart, smoke-test, and turn the backups back on.
+sudo -u postgres psql -X -d client -c 'SELECT count(*) FROM clients;'
 sudo systemctl start client-manager-api client-manager-web saas-web
 curl -s 'http://127.0.0.1:3010/pipeline-stages?limit=1&offset=0'
-sudo -u postgres psql -d client -c 'SELECT count(*) FROM clients;'
+sudo systemctl start client-manager-backup.timer
 ```
 
 Then open https://clients.skalable.fr and check a client you know.
@@ -331,53 +365,93 @@ with a cluster dump. Restore it into a scratch cluster (e.g. the dev
 `docker-compose.yml`), then `pg_dump -d <db>` the databases you need from
 there into the live one.
 
-The round trip (dump with the script → restore into an empty cluster →
-identical databases, roles, password hashes and row checksums) was tested
-against Postgres 16 in a container; the dump alone against 17.12, whose
-`\restrict` lines precede the footer the script checks. It has not been run
-on the VPS (Postgres 18): do one restore drill there, into a scratch cluster,
-before relying on it.
+This procedure was rehearsed against Postgres 18 in throwaway containers —
+including with a session left open on `client`, which is what step 3 is for —
+not on the VPS. Do one drill there, into a scratch cluster, before relying on
+it.
 
-### Off-box copy (off by default)
+### Off-box copy (off by default, always encrypted)
 
-After a successful local dump the script copies the **new file only** to
-`BACKUP_REMOTE`, if set. Empty or absent: no copy, no error. Set but the copy
-fails: the unit fails (visible as above) and the local dump is kept. It never
-deletes anything at the destination — retention there is the destination's
-own (bucket lifecycle rule, or a cron on the other host). No credential lives
-in the repository: they go in `shared/backup-env` (root 0600) and
-`shared/backup-remote/` (postgres 0700), both created by `provision.sh`.
+After a successful local dump, if `BACKUP_REMOTE` is set, the script encrypts
+the **new dump only** with [age](https://age-encryption.org) to
+`BACKUP_AGE_RECIPIENT` and copies the resulting `<name>.sql.gz.age` there. The
+rules:
 
-With **rclone** (S3, Backblaze B2, an SFTP box, …):
+- `BACKUP_REMOTE` empty or absent: no copy, no error.
+- `BACKUP_REMOTE` set without `BACKUP_AGE_RECIPIENT`, or `age` not installed:
+  the copy is **refused** and the unit fails. A dump never leaves in clear.
+- The copy fails: the unit fails. The local dump is kept in every case.
+- Nothing is ever deleted at the destination; retention there is the
+  destination's own (bucket lifecycle rule, a cron on the other host).
+- No credential is in the repository: they live in `backup-env` and
+  `backup-remote/`, on the server only.
+
+**The age key.** Generate it *off* the server, keep the private half off the
+server (password manager plus an offline copy), and give the server only the
+public half. Without the private key the off-box copies are unreadable — by
+an attacker, and by you.
 
 ```bash
-sudo apt-get install -y rclone
-# Write the remote's config where the unit can read it — as postgres, so
-# rclone can also refresh tokens in it.
-sudo -u postgres rclone config --config /srv/client-manager/shared/backup-remote/rclone.conf
-sudoedit /srv/client-manager/shared/backup-env
+# on your laptop
+age-keygen -o client-manager-backup.key      # prints "Public key: age1..."
+```
+
+With **rclone** (S3, Backblaze B2, an SFTP box, …). The config is read-only
+to the job, so pick a backend authenticated by a static key (S3/B2 access
+key, SFTP key) rather than an OAuth one whose token rclone would need to
+rewrite:
+
+```bash
+sudo apt-get install -y rclone age
+sudo rclone config --config /etc/client-manager/backup-remote/rclone.conf
+sudoedit /etc/client-manager/backup-env
 #   BACKUP_REMOTE=<remote-name>:<bucket-or-path>/client-manager
+#   BACKUP_AGE_RECIPIENT=age1...
 #   BACKUP_TOOL=rclone
-#   RCLONE_CONFIG=/srv/client-manager/shared/backup-remote/rclone.conf
+#   RCLONE_CONFIG=/etc/client-manager/backup-remote/rclone.conf
+cd ~/client_manager && ./deploy/provision.sh     # re-asserts root:postgres 0640 on the new files
 sudo systemctl start client-manager-backup.service && journalctl -u client-manager-backup.service -n 20 --no-pager
 ```
 
 With **rsync over SSH** to another host:
 
 ```bash
-sudo -u postgres ssh-keygen -t ed25519 -N '' -f /srv/client-manager/shared/backup-remote/id_ed25519
-ssh-keyscan -t ed25519 <host> | sudo -u postgres tee /srv/client-manager/shared/backup-remote/known_hosts
+sudo apt-get install -y rsync age
+sudo ssh-keygen -t ed25519 -N '' -C client-manager-backup -f /etc/client-manager/backup-remote/id_ed25519
+ssh-keyscan -t ed25519 <host> | sudo tee /etc/client-manager/backup-remote/known_hosts
 # put id_ed25519.pub in the target account's authorized_keys (ideally a
 # dedicated account, restricted to that directory, e.g. with rrsync)
-sudoedit /srv/client-manager/shared/backup-env
+sudoedit /etc/client-manager/backup-env
 #   BACKUP_REMOTE=backup@<host>:/backups/client-manager
+#   BACKUP_AGE_RECIPIENT=age1...
 #   BACKUP_TOOL=rsync
-#   BACKUP_SSH=ssh -i /srv/client-manager/shared/backup-remote/id_ed25519 -o BatchMode=yes -o UserKnownHostsFile=/srv/client-manager/shared/backup-remote/known_hosts
+#   BACKUP_SSH=ssh -i /etc/client-manager/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/client-manager/backup-remote/known_hosts
+cd ~/client_manager && ./deploy/provision.sh     # re-asserts root:postgres 0640 on the new files
 sudo systemctl start client-manager-backup.service && journalctl -u client-manager-backup.service -n 20 --no-pager
 ```
 
-`backup-env` is a systemd `EnvironmentFile`: one `KEY=value` per line, no
-`export`, no shell expansion.
+`backup-env` is a systemd `EnvironmentFile`, like `shared/env`: one
+`KEY=value` per line, no `export`, and `$`, quotes and backslashes do not
+survive intact (sections 3 and 8). None of the values above needs them.
+
+**Restoring from an off-box copy** — fetch the `.age` file, then on a machine
+that has the private key:
+
+```bash
+age -d -i client-manager-backup.key client-manager-<stamp>.sql.gz.age > client-manager-<stamp>.sql.gz
+gzip -t client-manager-<stamp>.sql.gz
+```
+
+and continue with the restore procedure above from step 0, with `DUMP`
+pointing at the decrypted file (readable by `postgres`).
+
+### Follow-ups
+
+- Choose the off-box destination and turn the copy on (above).
+- Alerting: a failed run is only visible in `systemctl --failed` and the
+  journal. An `OnFailure=` unit that notifies somewhere is the next step, once
+  a channel is chosen.
+- A restore drill on the VPS itself.
 
 ## 8. The mailbox
 
@@ -453,7 +527,9 @@ sudo ln -sf "$(command -v claude)" /usr/local/bin/claude
 ```
 
 `/usr/local/bin/claude` is the path the unit passes as `CLAUDE_CLI_PATH`.
-Point it elsewhere by editing that line. The same goes for a development
+Point it elsewhere by editing that line in `deploy/client-manager-web.service`,
+then pull and re-run `./deploy/provision.sh` on the server — a deploy does not
+install unit changes (section 2b). The same goes for a development
 machine: `pnpm dev` finds `claude` on `PATH`, or wherever `CLAUDE_CLI_PATH`
 says.
 

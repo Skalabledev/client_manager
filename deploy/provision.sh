@@ -13,7 +13,8 @@
 #   2. creates the client_manager role and the 8 per-infra databases
 #   3. applies schema.sql + seed.sql, once
 #   4. creates /srv/client-manager/{releases,shared} and shared/env
-#   5. installs both systemd units, and the nightly Postgres backup timer
+#   5. installs both systemd units, and the nightly Postgres backup (its
+#      timer, unit, script, /etc/client-manager and /var/backups/client-manager)
 #   6. installs the nginx site and the basic-auth password file
 #
 # It deliberately does NOT run certbot: that needs DNS for the subdomain to
@@ -51,6 +52,20 @@ step "1/6  Packages"
 sudo apt-get update -qq
 sudo apt-get install -y -qq postgresql apache2-utils curl >/dev/null
 ok "postgresql $(psql --version | awk '{print $3}'), htpasswd present"
+
+# age encrypts the off-box copy of the backups (DEPLOYMENT.md section 7). It is
+# in Ubuntu's universe component from 22.04 on; on a release or mirror without
+# it, say so rather than fail the whole provision — it is only needed once an
+# off-box destination is configured.
+if command -v age >/dev/null 2>&1; then
+  ok "age present"
+elif apt-cache show age >/dev/null 2>&1; then
+  sudo apt-get install -y -qq age >/dev/null
+  ok "age installed"
+else
+  warn "no 'age' package in the configured apt sources — the off-box backup copy"
+  warn "will refuse to run until age is installed (DEPLOYMENT.md section 7)"
+fi
 
 step "2/6  Database role and databases"
 if sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'" | grep -q 1; then
@@ -96,44 +111,6 @@ step "4/6  Directory layout and environment"
 sudo mkdir -p "${REMOTE_ROOT}/releases" "${REMOTE_ROOT}/shared"
 sudo chown -R "${APP_USER}:${APP_USER}" "${REMOTE_ROOT}"
 
-# Nightly dumps (client-manager-backup.service, run as postgres). Owned by
-# postgres and 0700 so only it — and root — can read the client base and the
-# roles' password hashes. Set after the chown -R above, which would otherwise
-# hand them to ${APP_USER} on every re-run. backup-remote/ is where the
-# off-box tool's config goes once a destination is chosen (DEPLOYMENT.md §7).
-for dir in backups backup-remote; do
-  sudo mkdir -p "${REMOTE_ROOT}/shared/${dir}"
-  sudo chown -R postgres:postgres "${REMOTE_ROOT}/shared/${dir}"
-  sudo chmod 700 "${REMOTE_ROOT}/shared/${dir}"
-done
-ok "shared/backups and shared/backup-remote (postgres, 0700)"
-
-# Settings for the backup unit. Read by systemd as root, so root-owned 0600:
-# once an off-box destination is set it may name credentials.
-BACKUP_ENV="${REMOTE_ROOT}/shared/backup-env"
-if sudo test -f "$BACKUP_ENV"; then
-  ok "backup-env already exists — left untouched"
-else
-  {
-    echo "# Read by client-manager-backup.service (systemd EnvironmentFile)."
-    echo "# Not in git. Every value is optional; see DEPLOYMENT.md section 7."
-    echo "#"
-    echo "# Dumps kept on this server, newest first."
-    echo "BACKUP_KEEP=14"
-    echo "#"
-    echo "# Off-box copy of each new dump. EMPTY = no copy, and no error."
-    echo "# rclone: BACKUP_REMOTE=<remote>:<path>, with RCLONE_CONFIG below."
-    echo "# rsync:  BACKUP_REMOTE=user@host:/path, BACKUP_TOOL=rsync, and"
-    echo "#         BACKUP_SSH=ssh -i ${REMOTE_ROOT}/shared/backup-remote/id_ed25519 -o BatchMode=yes -o UserKnownHostsFile=${REMOTE_ROOT}/shared/backup-remote/known_hosts"
-    echo "BACKUP_REMOTE="
-    echo "BACKUP_TOOL=rclone"
-    echo "RCLONE_CONFIG=${REMOTE_ROOT}/shared/backup-remote/rclone.conf"
-  } | sudo tee "$BACKUP_ENV" >/dev/null
-  sudo chown root:root "$BACKUP_ENV"
-  sudo chmod 600 "$BACKUP_ENV"
-  ok "wrote backup-env (root, 0600, no off-box copy configured)"
-fi
-
 if [ -f "${REMOTE_ROOT}/shared/env" ]; then
   ok "shared/env already exists — left untouched"
 else
@@ -159,45 +136,84 @@ fi
 step "5/6  systemd units"
 sudo cp "${REPO}/deploy/client-manager-api.service" /etc/systemd/system/
 sudo cp "${REPO}/deploy/client-manager-web.service" /etc/systemd/system/
-sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.service" /etc/systemd/system/
-sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.timer" /etc/systemd/system/
-# Root-owned outside /srv, so what runs as postgres every night is only ever
-# replaced through the install rule below, not by editing a file in place.
-sudo install -m 755 -o root -g root "${REPO}/deploy/backup.sh" /usr/local/sbin/client-manager-backup
 sudo systemctl daemon-reload
 sudo systemctl enable client-manager-api.service client-manager-web.service >/dev/null 2>&1
 ok "units installed and enabled (not started — there is no release yet)"
-# Unlike the two services, the timer can start now: Postgres is already up.
-sudo systemctl enable --now client-manager-backup.timer >/dev/null 2>&1
-ok "backup timer enabled ($(systemctl show -p NextElapseUSecRealtime --value client-manager-backup.timer 2>/dev/null || echo 'next run unknown'))"
 
-# The deploy runs over SSH without a TTY, so what it does with sudo has to be
-# password-free: restart the two services, and install the systemd units and
-# backup script that ship with each release (remote-deploy.sh). Scoped to
-# exactly those commands rather than granting blanket sudo. Every argument is
-# spelled out — sudo 1.9.10+ rejects wildcards in command arguments — and must
-# match remote-deploy.sh's invocations byte for byte. Rewritten on every run
-# (same content each time), so a box provisioned before a rule was added
-# picks it up; validated BEFORE it lands, since a broken file in sudoers.d
-# breaks every sudo on the box.
+# The deploy restarts these two services over SSH without a TTY, so that one
+# action needs to be password-free. Scoped to exactly these two units rather
+# than granting blanket sudo. Validated BEFORE it lands: a file with a syntax
+# error in sudoers.d breaks every sudo on the box.
 SUDOERS=/etc/sudoers.d/client-manager
-UNITS_DIR="${REMOTE_ROOT}/units"
-install_rules=""
-for unit in client-manager-api.service client-manager-web.service client-manager-backup.service client-manager-backup.timer; do
-  install_rules="${install_rules}, /usr/bin/install -m 644 -o root -g root ${UNITS_DIR}/${unit} /etc/systemd/system/${unit}"
-done
-install_rules="${install_rules}, /usr/bin/install -m 755 -o root -g root ${UNITS_DIR}/backup.sh /usr/local/sbin/client-manager-backup"
-sudoers_tmp="$(mktemp)"
-cat > "$sudoers_tmp" <<SUDOEOF
-${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service
-${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload, /usr/bin/systemctl enable --now client-manager-backup.timer, /usr/bin/systemctl restart client-manager-backup.timer
-${APP_USER} ALL=(root) NOPASSWD: ${install_rules#, }
-SUDOEOF
-sudo visudo -c -q -f "$sudoers_tmp"
-sudo install -m 440 -o root -g root "$sudoers_tmp" "$SUDOERS"
-rm -f "$sudoers_tmp"
-sudo visudo -c -q
-ok "sudoers rule for the restarts and the unit installs"
+if [ ! -f "$SUDOERS" ]; then
+  sudoers_tmp="$(mktemp)"
+  echo "${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service" \
+    > "$sudoers_tmp"
+  sudo visudo -c -q -f "$sudoers_tmp"
+  sudo install -m 440 -o root -g root "$sudoers_tmp" "$SUDOERS"
+  rm -f "$sudoers_tmp"
+  sudo visudo -c -q
+  ok "sudoers rule for the two restarts"
+fi
+
+# --- nightly Postgres backup ------------------------------------------------
+#
+# Installed here and ONLY here: the deploy never installs units or scripts,
+# because anything the deploy user could stage for root to install would make
+# that user root. A change to any unit or to backup.sh lands when this script
+# is re-run by hand (DEPLOYMENT.md section 7).
+#
+# Nothing below lives where ${APP_USER} can write (/srv/client-manager is
+# theirs, chown -R'd above):
+#   /var/backups/client-manager   the dumps — postgres 0700, files 0600
+#   /etc/client-manager/backup-env  settings — root 0600, read by systemd
+#   /etc/client-manager/backup-remote  off-box tool config and keys —
+#       root:postgres 0750, files 0640: postgres reads them, cannot change them
+sudo install -d -m 700 -o postgres -g postgres /var/backups/client-manager
+sudo install -d -m 755 -o root -g root /etc/client-manager
+sudo install -d -m 750 -o root -g postgres /etc/client-manager/backup-remote
+sudo find /etc/client-manager/backup-remote -mindepth 1 -type f \
+  -exec chown root:postgres {} + -exec chmod 640 {} +
+ok "/var/backups/client-manager (postgres 0700), /etc/client-manager/backup-remote (root:postgres 0750)"
+
+BACKUP_ENV=/etc/client-manager/backup-env
+if sudo test -f "$BACKUP_ENV"; then
+  ok "backup-env already exists — contents left untouched"
+else
+  {
+    echo "# Read by client-manager-backup.service (systemd EnvironmentFile)."
+    echo "# Not in git. Every value is optional; see DEPLOYMENT.md section 7."
+    echo "# One KEY=value per line; avoid \$, quotes and backslashes in values."
+    echo "#"
+    echo "# Dumps kept on this server, newest first."
+    echo "BACKUP_KEEP=14"
+    echo "#"
+    echo "# Off-box copy of each new dump. EMPTY = no copy, and no error."
+    echo "# Setting it REQUIRES BACKUP_AGE_RECIPIENT (an age public key, age1...):"
+    echo "# the copy is encrypted to it, and refused without it."
+    echo "# rclone: BACKUP_REMOTE=<remote>:<path>, with RCLONE_CONFIG below."
+    echo "# rsync:  BACKUP_REMOTE=user@host:/path, BACKUP_TOOL=rsync, and"
+    echo "#         BACKUP_SSH=ssh -i /etc/client-manager/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/client-manager/backup-remote/known_hosts"
+    echo "BACKUP_REMOTE="
+    echo "BACKUP_AGE_RECIPIENT="
+    echo "BACKUP_TOOL=rclone"
+    echo "RCLONE_CONFIG=/etc/client-manager/backup-remote/rclone.conf"
+  } | sudo tee "$BACKUP_ENV" >/dev/null
+  ok "wrote backup-env (no off-box copy configured)"
+fi
+# Re-asserted on every run, whoever touched it since.
+sudo chown root:root "$BACKUP_ENV"
+sudo chmod 600 "$BACKUP_ENV"
+
+sudo install -m 755 -o root -g root "${REPO}/deploy/backup.sh" /usr/local/sbin/client-manager-backup
+sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.service" /etc/systemd/system/
+sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.timer" /etc/systemd/system/
+sudo systemctl daemon-reload
+# Unlike the two services, the timer can start now: Postgres is already up.
+# Restarted as well, so a changed schedule takes effect on a re-run.
+sudo systemctl enable --now client-manager-backup.timer
+sudo systemctl restart client-manager-backup.timer
+ok "backup timer enabled — next run: $(systemctl show -p NextElapseUSecRealtime --value client-manager-backup.timer)"
 
 step "6/6  Dashboard secrets and nginx"
 

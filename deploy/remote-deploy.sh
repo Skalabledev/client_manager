@@ -66,56 +66,6 @@ rollback() {
   fi
 }
 
-# The systemd units and the backup script ship with every release (the
-# workflow copies them into releases/<sha>/units). Install the ones that
-# differ from what is live, so a new or changed unit lands with the code that
-# needs it rather than waiting for someone to re-run provision.sh — the same
-# model as /srv/communication. Done before the swap: the restarts below then
-# run on the current units.
-#
-# They are staged at a fixed path first because the sudoers rule names exact
-# paths (sudo 1.9.10+ rejects wildcards in arguments), and the release path
-# changes with every sha.
-UNITS="${REMOTE_ROOT}/units"
-mkdir -p "${UNITS}"
-find "${UNITS}" -mindepth 1 -maxdepth 1 -type f -delete
-if [ -d "${RELEASE}/units" ]; then
-  cp -- "${RELEASE}/units"/* "${UNITS}/"
-fi
-
-# A box provisioned before this rule existed lacks it. Warn and carry on with
-# the deploy rather than fail it: the app does not depend on the backup units.
-if ! sudo -n -l /usr/bin/systemctl daemon-reload >/dev/null 2>&1; then
-  echo "WARNING: no sudo rule for installing units — re-run deploy/provision.sh" >&2
-  echo "         (the backup timer is NOT being installed or updated)" >&2
-else
-  reload=""
-  bounce=""
-  for unit in "${UNITS}"/*.service "${UNITS}"/*.timer; do
-    [ -f "${unit}" ] || continue
-    name="$(basename "${unit}")"
-    if ! cmp -s "${unit}" "/etc/systemd/system/${name}"; then
-      echo "==> installing ${name}"
-      sudo -n /usr/bin/install -m 644 -o root -g root "${unit}" "/etc/systemd/system/${name}"
-      reload=1
-      case "${name}" in *.timer) bounce="${bounce} ${name}" ;; esac
-    fi
-  done
-  if [ -f "${UNITS}/backup.sh" ] && ! cmp -s "${UNITS}/backup.sh" /usr/local/sbin/client-manager-backup; then
-    echo "==> installing the backup script"
-    sudo -n /usr/bin/install -m 755 -o root -g root "${UNITS}/backup.sh" /usr/local/sbin/client-manager-backup
-  fi
-  if [ -n "${reload}" ]; then
-    sudo -n /usr/bin/systemctl daemon-reload
-  fi
-  # Idempotent, and what turns a freshly shipped timer on. A changed timer is
-  # restarted as well: enable --now leaves a running one on its old schedule.
-  sudo -n /usr/bin/systemctl enable --now client-manager-backup.timer
-  for name in ${bounce}; do
-    sudo -n /usr/bin/systemctl restart "${name}"
-  done
-fi
-
 echo "==> swapping current -> ${SHA}"
 ln -sfn "${RELEASE}" "${REMOTE_ROOT}/current"
 

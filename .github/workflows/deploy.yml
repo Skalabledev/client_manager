@@ -159,10 +159,6 @@ jobs:
           # Ships with the release so deploy/set-password.sh works on a server
           # that has no repository checkout.
           cp web/scripts/hash-password.mjs release/bin/
-          # The systemd units and the backup script travel with the code:
-          # remote-deploy.sh installs whichever differ from what is live.
-          mkdir -p release/units
-          cp deploy/*.service deploy/*.timer deploy/backup.sh release/units/
           chmod +x release/bin/remote-deploy.sh release/api/client-manager-api
 
           du -sh release/api release/web

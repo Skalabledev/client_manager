@@ -1,10 +1,11 @@
 # /etc/systemd/system/client-manager-backup.service
 #
-# One dump of the Postgres cluster into /srv/client-manager/shared/backups.
+# One dump of the Postgres cluster into /var/backups/client-manager.
 # Fired by client-manager-backup.timer once a night; run one now with
 #   sudo systemctl start client-manager-backup.service
 # The work is in deploy/backup.sh, installed as
-# /usr/local/sbin/client-manager-backup. See DEPLOYMENT.md section 7.
+# /usr/local/sbin/client-manager-backup. Installed by deploy/provision.sh
+# only — a deploy never touches it. See DEPLOYMENT.md section 7.
 #
 # Runs as `postgres`: pg_dumpall needs a superuser to read the roles' password
 # hashes (without them a restore leaves client_manager unable to log in with
@@ -15,6 +16,9 @@
 [Unit]
 Description=Client Manager Postgres backup (pg_dumpall)
 After=postgresql.service
+# The file names carry a UTC timestamp and retention sorts on it: wait for
+# the clock to be set after a boot before the Persistent= catch-up run.
+After=time-sync.target
 
 [Service]
 Type=oneshot
@@ -24,7 +28,8 @@ UMask=0077
 
 # Optional and not in git: retention and the off-box destination. Missing is
 # fine (the leading "-"): every setting has a default and no copy is made.
-EnvironmentFile=-/srv/client-manager/shared/backup-env
+# Root-owned outside /srv, so the deploy user cannot rewrite what runs here.
+EnvironmentFile=-/etc/client-manager/backup-env
 
 ExecStart=/usr/local/sbin/client-manager-backup
 
@@ -33,23 +38,30 @@ Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=1h
 
-# --- hardening (mirrors client-manager-api.service) ---
+# --- hardening ---
+# The only place it writes. The off-box tool's config and keys
+# (/etc/client-manager/backup-remote) are read-only to it.
+ReadWritePaths=/var/backups/client-manager
+# rclone wants a cache directory; the private /tmp is the writable one.
+Environment=XDG_CACHE_HOME=/tmp
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-# The only places it writes. backup-remote/ holds the off-box tool's config
-# (rclone may rewrite it to refresh a token); "-" because it is optional.
-ReadWritePaths=/srv/client-manager/shared/backups
-ReadWritePaths=-/srv/client-manager/shared/backup-remote
-# rclone wants a cache directory; the private /tmp is the writable one.
-Environment=XDG_CACHE_HOME=/tmp
+ProtectProc=invisible
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
 # AF_UNIX for the Postgres socket; INET only matters for the off-box copy.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
 LockPersonality=true
 SystemCallArchitectures=native
+SystemCallFilter=@system-service

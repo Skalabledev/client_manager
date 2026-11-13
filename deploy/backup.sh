@@ -1,36 +1,41 @@
 #!/usr/bin/env bash
 # Nightly dump of the Postgres cluster behind client-manager.
 #
-# Installed by provision.sh / remote-deploy.sh as
-# /usr/local/sbin/client-manager-backup and run by
-# client-manager-backup.service (fired by client-manager-backup.timer) as the
-# `postgres` user. See DEPLOYMENT.md section 7.
+# Installed by deploy/provision.sh as /usr/local/sbin/client-manager-backup
+# and run by client-manager-backup.service (fired by
+# client-manager-backup.timer) as the `postgres` user. Nothing else installs
+# or updates it: a change here lands only when provision.sh is re-run.
+# See DEPLOYMENT.md section 7.
 #
 # What one run does, in order:
 #   1. pg_dumpall --clean --if-exists | gzip into a hidden .partial file
 #   2. checks the gzip stream (gzip -t) and that pg_dumpall wrote its
 #      "dump complete" footer, so a truncated dump is never kept as valid
 #   3. fsyncs it and renames it into place (atomic within one directory)
-#   4. deletes all but the newest BACKUP_KEEP dumps
-#   5. if BACKUP_REMOTE is set, copies the new dump off the box
+#   4. deletes all but the newest BACKUP_KEEP dumps — never the new one
+#   5. if BACKUP_REMOTE is set, encrypts the new dump with age for
+#      BACKUP_AGE_RECIPIENT and copies the encrypted file off the box.
+#      Without a recipient it refuses: a dump never leaves in clear.
 #
 # Any failure exits non-zero, so the unit shows as failed in
-# `systemctl status` and the reason is in the journal. A failed off-box copy
-# still leaves the local dump in place: it is reported, not rolled back.
+# `systemctl status` and the reason is in the journal. A failed or refused
+# off-box copy still leaves the local dump in place.
 #
-# Settings (environment; the unit reads /srv/client-manager/shared/backup-env
-# if it exists, and nothing in it is required):
-#   BACKUP_DIR     where dumps go          (/srv/client-manager/shared/backups)
-#   BACKUP_KEEP    how many to keep        (14 — two weeks of nightly runs)
-#   BACKUP_REMOTE  off-box destination     (empty: no copy, and no error)
-#   BACKUP_TOOL    rclone | rsync          (rclone)
-#   BACKUP_SSH     rsync's -e command      (ssh -o BatchMode=yes)
-#   RCLONE_CONFIG  read by rclone itself, if BACKUP_TOOL=rclone
+# Settings (environment; the unit reads /etc/client-manager/backup-env if it
+# exists, and nothing in it is required):
+#   BACKUP_DIR            where dumps go       (/var/backups/client-manager)
+#   BACKUP_KEEP           how many to keep     (14 — two weeks of nightly runs)
+#   BACKUP_REMOTE         off-box destination  (empty: no copy, and no error)
+#   BACKUP_AGE_RECIPIENT  age public key       (required with BACKUP_REMOTE)
+#   BACKUP_TOOL           rclone | rsync       (rclone)
+#   BACKUP_SSH            rsync's -e command   (ssh -o BatchMode=yes)
+#   RCLONE_CONFIG         read by rclone itself, if BACKUP_TOOL=rclone
 set -euo pipefail
 
-BACKUP_DIR="${BACKUP_DIR:-/srv/client-manager/shared/backups}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/client-manager}"
 BACKUP_KEEP="${BACKUP_KEEP:-14}"
 BACKUP_REMOTE="${BACKUP_REMOTE:-}"
+BACKUP_AGE_RECIPIENT="${BACKUP_AGE_RECIPIENT:-}"
 BACKUP_TOOL="${BACKUP_TOOL:-rclone}"
 BACKUP_SSH="${BACKUP_SSH:-ssh -o BatchMode=yes}"
 
@@ -58,22 +63,32 @@ umask 077
 # UTC so names sort chronologically across DST changes; the rotation below
 # relies on lexical order being age order.
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-final="${BACKUP_DIR}/${PREFIX}-${stamp}.sql.gz"
-tmp="${BACKUP_DIR}/.${PREFIX}-${stamp}.sql.gz.partial"
+name="${PREFIX}-${stamp}.sql.gz"
+final="${BACKUP_DIR}/${name}"
+tmp="${BACKUP_DIR}/.${name}.partial"
+outgoing=""
 
 [ ! -e "${final}" ] || fail "${final} already exists"
 
-cleanup() { rm -f -- "${tmp}"; }
+cleanup() {
+  rm -f -- "${tmp}"
+  if [ -n "${outgoing}" ]; then rm -rf -- "${outgoing}"; fi
+}
 trap cleanup EXIT
+# `systemctl stop` sends SIGTERM; turn it into an exit so the trap above
+# still removes the half-written file.
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # A run killed outright (SIGKILL, power loss) cannot clean up after itself.
 # Anything a day old is certainly not a run in progress.
-find "${BACKUP_DIR}" -maxdepth 1 -name ".${PREFIX}-*.partial" -mmin +1440 -delete
+find "${BACKUP_DIR}" -maxdepth 1 \( -name ".${PREFIX}-*.partial" -o -name '.outgoing.*' \) \
+  -mmin +1440 -exec rm -rf -- {} +
 
 log "dumping the cluster to ${final}"
 # pipefail makes a pg_dumpall failure fail this line even though gzip, the
 # last command in the pipe, succeeded.
-pg_dumpall --clean --if-exists | gzip -6 > "${tmp}"
+pg_dumpall --clean --if-exists | gzip -6 > "${tmp}" || fail "pg_dumpall failed"
 
 gzip -t "${tmp}" || fail "gzip integrity check failed on ${tmp}"
 # Read the whole stream rather than piping into `grep -q`, which would close
@@ -88,19 +103,26 @@ sync -- "${BACKUP_DIR}"
 log "wrote $(du -h -- "${final}" | cut -f1) to ${final}"
 
 # --- retention -------------------------------------------------------------
-# Glob order is lexical, which the UTC timestamp makes chronological. Only
-# completed dumps match: .partial files are hidden and named differently.
+# Only names this script generates match (anything else in the directory is
+# left alone), in lexical order, which the UTC timestamp makes chronological.
+# The dump just written is excluded from the candidates and always kept, even
+# if a clock that went backwards makes its name sort first.
 shopt -s nullglob
-dumps=("${BACKUP_DIR}/${PREFIX}-"*.sql.gz)
+older=()
+for f in "${BACKUP_DIR}/${PREFIX}-"[0-9]*T*Z.sql.gz; do
+  [ "${f}" = "${final}" ] || older+=("${f}")
+done
 shopt -u nullglob
-excess=$(( ${#dumps[@]} - BACKUP_KEEP ))
+excess=$(( ${#older[@]} - (BACKUP_KEEP - 1) ))
 if [ "${excess}" -gt 0 ]; then
-  for old in "${dumps[@]:0:${excess}}"; do
+  for old in "${older[@]:0:${excess}}"; do
     rm -f -- "${old}"
     log "rotated out $(basename -- "${old}")"
   done
+else
+  excess=0
 fi
-log "keeping $(( ${#dumps[@]} - (excess > 0 ? excess : 0) )) dump(s), limit ${BACKUP_KEEP}"
+log "keeping $(( ${#older[@]} - excess + 1 )) dump(s), limit ${BACKUP_KEEP}"
 
 # --- off-box copy -------------------------------------------------------------
 # Off unless configured. Only the new dump is sent, never a sync of the
@@ -111,20 +133,33 @@ if [ -z "${BACKUP_REMOTE}" ]; then
   exit 0
 fi
 
-log "copying $(basename -- "${final}") to ${BACKUP_REMOTE} with ${BACKUP_TOOL}"
+# The dump is every client's personal data plus the roles' SCRAM hashes, so
+# it only ever leaves encrypted, to a key whose private half is not on this
+# server.
+[ -n "${BACKUP_AGE_RECIPIENT}" ] \
+  || fail "BACKUP_REMOTE is set but BACKUP_AGE_RECIPIENT is not — refusing to send an unencrypted dump (local dump kept: ${final})"
+command -v age >/dev/null \
+  || fail "age is not installed — cannot encrypt for the off-box copy (sudo apt-get install age; local dump kept: ${final})"
+
+outgoing="$(mktemp -d "${BACKUP_DIR}/.outgoing.XXXXXX")"
+encrypted="${outgoing}/${name}.age"
+age -r "${BACKUP_AGE_RECIPIENT}" -o "${encrypted}" -- "${final}" \
+  || fail "age encryption failed (check BACKUP_AGE_RECIPIENT; local dump kept: ${final})"
+
+log "copying $(basename -- "${encrypted}") to ${BACKUP_REMOTE} with ${BACKUP_TOOL}"
 case "${BACKUP_TOOL}" in
   rclone)
-    command -v rclone >/dev/null || fail "BACKUP_TOOL=rclone but rclone is not installed (local dump kept)"
-    rclone copy --no-traverse -- "${final}" "${BACKUP_REMOTE}" \
+    command -v rclone >/dev/null || fail "BACKUP_TOOL=rclone but rclone is not installed (local dump kept: ${final})"
+    rclone copy --no-traverse -- "${encrypted}" "${BACKUP_REMOTE}" \
       || fail "rclone copy to ${BACKUP_REMOTE} failed (local dump kept: ${final})"
     ;;
   rsync)
-    command -v rsync >/dev/null || fail "BACKUP_TOOL=rsync but rsync is not installed (local dump kept)"
-    rsync --times --chmod=F600 -e "${BACKUP_SSH}" -- "${final}" "${BACKUP_REMOTE%/}/" \
+    command -v rsync >/dev/null || fail "BACKUP_TOOL=rsync but rsync is not installed (local dump kept: ${final})"
+    rsync --times --chmod=F600 -e "${BACKUP_SSH}" -- "${encrypted}" "${BACKUP_REMOTE%/}/" \
       || fail "rsync to ${BACKUP_REMOTE} failed (local dump kept: ${final})"
     ;;
   *)
-    fail "BACKUP_TOOL must be rclone or rsync, got '${BACKUP_TOOL}' (local dump kept)"
+    fail "BACKUP_TOOL must be rclone or rsync, got '${BACKUP_TOOL}' (local dump kept: ${final})"
     ;;
 esac
-log "off-box copy done"
+log "off-box copy done (encrypted for ${BACKUP_AGE_RECIPIENT})"
