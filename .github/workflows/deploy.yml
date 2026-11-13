@@ -66,10 +66,20 @@ jobs:
           echo "rewrites configured:"
           git config --global --get-all url."https://x-access-token:${TOKEN}@github.com/".insteadOf | sed "s/^/  /"
 
+      # Pinned: trust's master moves fast, and an unpinned checkout changed the
+      # generated API under an unchanged client_manager.tr (13 Nov 2026: the
+      # newer compiler creates indexes at startup, which the client_manager
+      # role is not allowed to do, so the deploy failed and rolled back).
+      # 05f5b2c is the revision production ran from 16 Sep 2026. Bump it on
+      # purpose, in its own commit, after checking the generated API against
+      # the server. Not pinned yet, so builds are still not fully reproducible:
+      # the `common` crate the generated code pulls from git (no rev) and the
+      # crates.io dependencies (no Cargo.lock is kept for the generated API).
       - name: Check out the trust compiler
         uses: actions/checkout@v4
         with:
           repository: trust-env/trust
+          ref: 05f5b2c5698cf46b2fc978f20fd0da1a0d2fcfff
           path: .trust
           fetch-depth: 1
 
@@ -77,7 +87,9 @@ jobs:
         id: trust
         run: echo "sha=$(git -C .trust rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to the toolchain that built the 16 Sep 2026 release, for the same
+      # reason as trust above: `stable` moved from 1.98.1 to 1.100.0 under it.
+      - uses: dtolnay/rust-toolchain@1.98.1
 
       # The compiler only changes when trust does, so key its cache on that
       # revision rather than rebuilding it on every deploy of this app.
