@@ -669,7 +669,7 @@ All four are pinned, and each moves only in a commit of its own:
 | the `trust` compiler | `deploy.yml`, *Check out the trust compiler* | `05f5b2c` |
 | the Rust toolchain | `deploy.yml`, `dtolnay/rust-toolchain@…` | `1.98.1` |
 | `BH-World/common` | `deploy/api.Cargo.lock` | `2e6d95ba` |
-| crates.io dependencies | `deploy/api.Cargo.lock` | 212 packages |
+| crates.io dependencies | `deploy/api.Cargo.lock` | 211 packages (212 with `common`) |
 
 trust writes `out/` with no `Cargo.lock` and depends on `common` by git URL
 with no rev, so left alone every deploy would take `common`'s default-branch
@@ -684,15 +684,22 @@ same version — a local build from it compiles the identical 188 crates.
 
 `--locked` refuses to touch the lockfile, so the build stops with *"cannot
 update the lock file … because --locked was passed to prevent this"* (exit
-101, then the workflow's own error pointing here) whenever the generated
-`out/main/Cargo.toml` asks for something the lockfile does not have. That
-happens after a trust bump, or after a `client_manager.tr` change that makes
-trust emit a different dependency list (trust adds crates per feature: an
-authenticated route pulls in `BH-World/auth`, another storage kind its own
-client crates). A `.tr` change that only adds entities, fields or plain
-routes leaves the dependency list alone and builds against the existing
-lockfile. Nothing is
-deployed when it fails; production keeps running the previous release.
+101, then the workflow's own error pointing here, from the *Check the API's
+dependencies against the lockfile* step) whenever the generated
+`out/main/Cargo.toml` no longer matches the lockfile: a crate added or
+dropped, or a version requirement changed. That happens after a trust bump,
+or after a `client_manager.tr` change that makes trust emit a different
+dependency list. trust adds crates per feature, for instance:
+
+- an authenticated route pulls in `BH-World/auth`;
+- a field or route input of type `Uuid` or `Decimal` adds `uuid` or
+  `rust_decimal` (and the matching sqlx features);
+- a load balancer adds `axum` and `reqwest`;
+- another storage kind adds its own client crates.
+
+Entities, fields and routes that use none of these build against the
+existing lockfile. Nothing is deployed when the check fails; production
+keeps running the previous release.
 
 ### Bumping on purpose
 
@@ -704,7 +711,8 @@ trust master (`dev.sh` uses that one, and its dependency list can differ):
 git checkout 05f5b2c5698cf46b2fc978f20fd0da1a0d2fcfff
 cargo build --release --bin trust
 
-# in this repo (needs read access to BH-World/common over ssh)
+# in this repo (needs read access to BH-World/common over ssh). This
+# replaces the out/ that dev.sh generated: run ./dev.sh again afterwards.
 /path/to/trust/target/release/trust client_manager.tr > /dev/null
 cp deploy/api.Cargo.lock out/Cargo.lock
 

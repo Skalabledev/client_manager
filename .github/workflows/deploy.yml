@@ -135,13 +135,19 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('client_manager.tr', 'deploy/api.Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
-      - name: Build the API
+      # A step of its own so its error only ever means "the lockfile no longer
+      # fits" (or a pinned source could not be fetched), never a compile error.
+      - name: Check the API's dependencies against the lockfile
         working-directory: out
         run: |
-          cargo build --release --locked || {
+          cargo fetch --locked || {
             echo "::error::out/ no longer matches deploy/api.Cargo.lock (or a pinned dependency could not be fetched). See DEPLOYMENT.md section 10."
             exit 1
           }
+
+      - name: Build the API
+        working-directory: out
+        run: cargo build --release --locked
 
       - uses: pnpm/action-setup@v4
         with:
