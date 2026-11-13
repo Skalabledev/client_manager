@@ -72,9 +72,10 @@ jobs:
       # role is not allowed to do, so the deploy failed and rolled back).
       # 05f5b2c is the revision production ran from 16 Sep 2026. Bump it on
       # purpose, in its own commit, after checking the generated API against
-      # the server. Not pinned yet, so builds are still not fully reproducible:
-      # the `common` crate the generated code pulls from git (no rev) and the
-      # crates.io dependencies (no Cargo.lock is kept for the generated API).
+      # the server. The generated crate's own dependencies (`common` from git,
+      # which trust emits without a rev, and everything from crates.io) are
+      # pinned separately by deploy/api.Cargo.lock — see "Pin the API's
+      # dependencies" below and DEPLOYMENT.md section 10.
       - name: Check out the trust compiler
         uses: actions/checkout@v4
         with:
@@ -110,6 +111,18 @@ jobs:
       - name: Generate the API from client_manager.tr
         run: ./.trust/target/release/trust client_manager.tr > trust-compile.log 2>&1 || (tail -20 trust-compile.log; exit 1)
 
+      # trust writes out/ without a Cargo.lock and depends on `common` by git
+      # URL with no rev, so an unpinned build takes common's default-branch
+      # HEAD and the newest semver-compatible crates.io release of everything.
+      # deploy/api.Cargo.lock is the resolution of the 13 Nov 2026 build that
+      # production runs (common 2e6d95ba, 212 packages). Copied in after
+      # generation, since trust recreates out/ wholesale; built with --locked
+      # below, so a generated Cargo.toml that no longer matches it (a new
+      # trust, or a .tr change that pulls in another crate) fails the build
+      # instead of silently resolving something new.
+      - name: Pin the API's dependencies
+        run: cp deploy/api.Cargo.lock out/Cargo.lock
+
       # Restored AFTER generation on purpose: trust deletes and recreates out/
       # wholesale, so a cache restored before that step would be thrown away.
       - name: Cache cargo
@@ -119,12 +132,22 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             out/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('client_manager.tr') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('client_manager.tr', 'deploy/api.Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
+
+      # A step of its own so its error only ever means "the lockfile no longer
+      # fits" (or a pinned source could not be fetched), never a compile error.
+      - name: Check the API's dependencies against the lockfile
+        working-directory: out
+        run: |
+          cargo fetch --locked || {
+            echo "::error::out/ no longer matches deploy/api.Cargo.lock (or a pinned dependency could not be fetched). See DEPLOYMENT.md section 10."
+            exit 1
+          }
 
       - name: Build the API
         working-directory: out
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - uses: pnpm/action-setup@v4
         with:
