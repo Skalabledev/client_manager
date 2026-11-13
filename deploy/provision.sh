@@ -204,7 +204,8 @@ rm -f "$sudoers_tmp"
 #                                     — root:root 0755
 #   /etc/skalable/backup-remote.env   shared off-box settings — root 0600
 #   /etc/skalable/backup-remote/      off-box tool config and keys —
-#       root:skalable-backup 0750, files 0640: the backup reads, cannot change
+#       root:skalable-backup 0750, files 0640, subfolders 0750: the backup
+#       reads, cannot change
 # The two env files are read by systemd itself (EnvironmentFile) as root,
 # before it drops to postgres, so they need no group. skalable-backup has no
 # member in /etc/group: the unit grants it for its run only. The
@@ -214,6 +215,10 @@ sudo groupadd --system -f skalable-backup
 sudo install -d -m 700 -o postgres -g postgres /var/backups/client-manager
 sudo install -d -m 755 -o root -g root /etc/client-manager /etc/skalable
 sudo install -d -m 750 -o root -g skalable-backup /etc/skalable/backup-remote
+# find does not follow symlinks (-P), and -type d / -type f never match one:
+# a link planted in there is neither chowned nor chmodded through.
+sudo find /etc/skalable/backup-remote -mindepth 1 -type d \
+  -exec chown root:skalable-backup {} + -exec chmod 750 {} +
 sudo find /etc/skalable/backup-remote -mindepth 1 -type f \
   -exec chown root:skalable-backup {} + -exec chmod 640 {} +
 ok "/var/backups/client-manager (postgres 0700), /etc/skalable/backup-remote (root:skalable-backup 0750)"
@@ -232,12 +237,18 @@ else
 # Read by systemd (EnvironmentFile): one KEY=value per line, no quotes, no $.
 # Not in git. See the DEPLOYMENT.md backup section of either repository.
 #
+# Only the off-box keys below belong here. BACKUP_KEEP, BACKUP_DIR and
+# BACKUP_REMOTE_SUBDIR are per app: set them in /etc/<app>/backup-env only.
+#
 # EMPTY BACKUP_REMOTE = no off-box copy, and no error.
 # Setting it REQUIRES BACKUP_AGE_RECIPIENT (an age public key, age1...): every
 # copy is encrypted to it, and refused without it. Keep the private key OFF
 # this server.
 # Each app writes into its own folder under it: <BACKUP_REMOTE>/communication/,
 # <BACKUP_REMOTE>/client-manager/.
+# The credentials below can write AND delete in every app's folder: prefer a
+# destination that keeps deleted or overwritten files (bucket versioning or
+# object lock, rrsync -wo -no-del), or one key per app in /etc/<app>/backup-env.
 #
 # rclone: BACKUP_REMOTE=<remote>:<path>, e.g. b2:my-bucket/skalable
 # rsync:  BACKUP_REMOTE=user@host:/path/skalable, BACKUP_TOOL=rsync, and
@@ -271,11 +282,14 @@ BACKUP_KEEP=14
 APPEOF
   ok "wrote ${APP_ENV}"
 fi
-# A backup-env written by an earlier revision of this script set
-# BACKUP_REMOTE= (empty) itself, which silently overrides the shared file.
-if sudo grep -qx 'BACKUP_REMOTE=' "${APP_ENV}"; then
-  warn "${APP_ENV} sets BACKUP_REMOTE= (empty), which turns off the shared"
-  warn "off-box copy for this app: delete that line to use ${REMOTE_ENV}"
+# A backup-env written by an earlier revision of this script set the off-box
+# keys itself, empty or pointing at the old /etc/client-manager/backup-remote/:
+# being read last, they silently override the shared file.
+masking="$(sudo grep -E '^(BACKUP_REMOTE|BACKUP_AGE_RECIPIENT|BACKUP_TOOL|RCLONE_CONFIG|BACKUP_SSH)=[[:space:]"]*$|/etc/client-manager/backup-remote' "${APP_ENV}" \
+  | grep -v '^[[:space:]]*#' | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
+if [ -n "${masking}" ]; then
+  warn "${APP_ENV} sets ${masking}empty or to the old /etc/client-manager/backup-remote/:"
+  warn "it overrides ${REMOTE_ENV} for this app. Delete those lines unless intended."
 fi
 # Re-asserted on every run, whoever touched them since.
 sudo chown root:root "${REMOTE_ENV}" "${APP_ENV}"

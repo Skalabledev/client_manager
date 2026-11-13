@@ -21,7 +21,7 @@ That layout deliberately mirrors `/srv/communication` on the same box.
 | | |
 |---|---|
 | DNS | `clients.skalable.fr` → `51.68.220.148` |
-| TLS | Let's Encrypt, renewed automatically by `certbot.timer` about 30 days before expiry (last renewal 8 Nov 2026, expires 6 Feb 2027) |
+| TLS | Let's Encrypt, renewed by `certbot.timer` about 30 days before expiry. As of 13 Nov 2026: last renewed 8 Nov 2026, expires 6 Feb 2027 |
 | nginx | site enabled, HTTP→HTTPS, HSTS, `noindex` |
 | Postgres | 18.6, 8 databases seeded |
 | Services | `client-manager-api` :3010, `client-manager-web` :3011 |
@@ -47,7 +47,7 @@ Renewal uses the webroot at `/var/www/certbot`, and the `:80` block serves
 `/.well-known/acme-challenge/` before the HTTPS redirect and outside the auth
 gate. That path was tested end to end after the site went live — an ACME probe
 fetched over plain HTTP returned 200 — so automatic renewal has a working
-route; the certificate was last renewed on 8 Nov 2026. If you ever rewrite the
+route (as of 13 Nov 2026, the last renewal was on 8 Nov 2026). If you ever rewrite the
 `:80` block, keep that location ahead of the `return 301`, or renewal fails
 silently until the certificate expires.
 
@@ -131,12 +131,12 @@ it acts. It prints the commit it installs from, and refuses to run while the
 checkout has uncommitted changes to tracked files — it installs as root what
 runs as root and as `postgres`.
 
-Why the deploy does not do it: without `ubuntu`'s password, the only sudo the
-deploy has is the password-free rule for the two restarts, and letting it
-stage files for root to install would widen that to root. `ubuntu` is also the
-admin account and can run anything with sudo — but only by typing its
-password, which the CI key does not carry. See "Who can read the dumps" in
-section 7.
+Why the deploy does not do it: this repository's deploy needs no sudo beyond
+the two restarts, and letting it stage files for root to install would hand
+root to any key that logs in as `ubuntu`. That is **already the case today**,
+though, through the Communication app's deploy rules on the same box — not
+something this repository adds or can contain. See "Who can read the dumps"
+in section 7 for the actual sudo rules and what they mean.
 
 It stops short of enabling the nginx site, because the site references a TLS
 certificate that does not exist yet and enabling it early would break `nginx
@@ -286,24 +286,63 @@ and the `skalable-backup` group are shared with the Communication app, whose
 **Who can read the dumps.** None of these paths is writable — nor the dumps
 readable — by the `ubuntu` user *as such*, and none is under
 `/srv/client-manager`, which `ubuntu` owns. That protects them from the API
-and the dashboard (which run as `ubuntu`, sandboxed) and from anything that
-gets only their privileges — the CI deploy key included: it logs in as
-`ubuntu`, but without `ubuntu`'s password its only sudo is the two restarts.
+and the dashboard, which run as `ubuntu` but sandboxed (`NoNewPrivileges`, no
+sudo), and from anything that gets only their privileges.
 
-It does **not** protect them from someone who has `ubuntu`'s password:
-`ubuntu` is the admin account and can run anything with sudo once it types
-it (checked 13 Nov 2026: `sudo -n true` answers "a password is required").
-Anyone acting as `ubuntu` can also change `~/client_manager`, which
-`provision.sh` runs from as root — which is why it refuses uncommitted changes
-and prints the commit it installs, and why it is worth a look at
-`git log` there before re-running it. Check what `ubuntu` has:
+It does **not** protect them from anything that can open a shell as
+`ubuntu` — this repository's CI deploy key included — as long as the
+Communication app's deploy rules exist. What `ubuntu` has, as checked with
+`sudo -n -l` on 13 Nov 2026:
+
+- `(ALL : ALL) ALL`, **with** its password: `ubuntu` is the admin account.
+- **Without** password (`NOPASSWD`):
+  - `systemctl restart client-manager-api.service` and
+    `client-manager-web.service` (`/etc/sudoers.d/client-manager`, this
+    repository);
+  - `systemctl restart` of `saas-web` and of `skalable-web`;
+  - for Communication (`/etc/sudoers.d/communication-deploy`):
+    `systemctl restart` / `status` of `communication-web`,
+    `systemctl daemon-reload`, `systemctl enable --now` and `restart` of
+    `communication-scheduler.timer` and `communication-metrics.timer`, and
+    `install -m 644 -o root -g root /srv/communication/units/<unit> /etc/systemd/system/<unit>`
+    for its five units (`communication-web.service`,
+    `communication-scheduler.{service,timer}`,
+    `communication-metrics.{service,timer}`).
+
+`/srv/communication/units/` is writable by `ubuntu`. Any shell as `ubuntu`
+can therefore write a unit with `User=root` there, install it, run
+`daemon-reload` and restart it: root, without the password. This is a known
+problem, tracked in a separate task (the fix is on the Communication side).
+Until it is fixed, treat every key that logs in as `ubuntu` as a root key.
+
+Even once it is, `ubuntu` stays one step from root through its admin:
+
+- it can plant something in its own `~/.bashrc`, `~/.profile`, `PATH` or
+  aliases that the next `sudo` the admin types runs as root (a fake `sudo`
+  earlier in `PATH` captures the password too);
+- it can change `~/client_manager`, which `provision.sh` runs from as root.
+  `provision.sh` refuses uncommitted changes and prints the commit it
+  installs, but a commit made on the box passes that check. Before running
+  it, compare that commit with the one GitHub has — read GitHub's from your
+  own machine, not from the box, whose remote-tracking refs `ubuntu` controls:
 
 ```bash
-sudo -l -U ubuntu      # expect NOPASSWD on the two restarts only; any other rule asks for the password
+# on the server
+git -C ~/client_manager rev-parse HEAD
+# on your machine: must print the same sha
+git ls-remote git@github.com:Skalabledev/client_manager.git refs/heads/main
 ```
 
-Further hardening, not done yet: a dedicated deploy user for the CI key, with
-no sudo beyond the two restarts and no write access to `~ubuntu`.
+To check the sudo rules have not grown:
+
+```bash
+sudo -l -U ubuntu      # must list exactly the rules above
+```
+
+Further hardening, not done yet: a deploy user per app for the CI keys, with
+no sudo beyond its own restarts and nothing a root rule installs from that it
+can write; `ubuntu` (or a separate admin account) keeping sudo with a
+password but no deploy key.
 
 **The deploy does not install or update any of this.** `provision.sh` does,
 and only it. After changing `backup.sh` or either unit, pull on the server and
@@ -425,24 +464,30 @@ The unit reads two optional files, both systemd `EnvironmentFile` syntax (one
 intact — sections 3 and 8), the second overriding the first:
 
 1. `/etc/skalable/backup-remote.env` — **shared** with the Communication
-   app's backup (`communication-backup.service` reads the same file):
-   `BACKUP_REMOTE`, `BACKUP_TOOL`, `BACKUP_AGE_RECIPIENT`, `BACKUP_SSH`,
-   `RCLONE_CONFIG`.
-2. `/etc/client-manager/backup-env` — **this app's**: `BACKUP_KEEP`, and
-   anything from the shared file it wants different here. Leave a key out
+   app's backup (`communication-backup.service` reads the same file). Only
+   the off-box keys: `BACKUP_REMOTE`, `BACKUP_TOOL`, `BACKUP_AGE_RECIPIENT`,
+   `BACKUP_SSH`, `RCLONE_CONFIG`.
+2. `/etc/client-manager/backup-env` — **this app's**. `BACKUP_KEEP`,
+   `BACKUP_DIR` and `BACKUP_REMOTE_SUBDIR` go here and **only** here (set in
+   the shared file, they would apply to every app). Any off-box key from the
+   shared file may be repeated here to differ for this app. Leave a key out
    rather than set it empty: `BACKUP_REMOTE=` here turns the shared copy off
-   for this app (`provision.sh` warns about it).
+   for this app; `provision.sh` warns about empty off-box keys and about any
+   left pointing at the old `/etc/client-manager/backup-remote/`.
 
-| variable | default | |
-|---|---|---|
-| `BACKUP_KEEP` | 14 | dumps kept on the box |
-| `BACKUP_REMOTE` | empty | off-box destination; empty = no copy, no error |
-| `BACKUP_REMOTE_SUBDIR` | `client-manager` | this app's folder under `BACKUP_REMOTE`: one plain name (letters, digits, `.`, `_`, `-`; not `.` or `..`), anything else fails the copy |
-| `BACKUP_AGE_RECIPIENT` | empty | age public key; **required** with `BACKUP_REMOTE` |
-| `BACKUP_TOOL` | `rclone` | `rclone` or `rsync` |
-| `BACKUP_SSH` | `ssh -o BatchMode=yes` | rsync's `-e` |
-| `RCLONE_CONFIG` | — | read by rclone itself; the shared file points it at `/etc/skalable/backup-remote/rclone.conf` |
-| `BACKUP_DIR` | `/var/backups/client-manager` | for tests; leave alone |
+| variable | set in | default | |
+|---|---|---|---|
+| `BACKUP_KEEP` | app only | 14 | dumps kept on the box |
+| `BACKUP_DIR` | app only | `/var/backups/client-manager` | for tests; leave alone |
+| `BACKUP_REMOTE_SUBDIR` | app only | `client-manager` | this app's folder under `BACKUP_REMOTE`: one plain name (letters, digits, `.`, `_`, `-`; not `.` or `..`), anything else fails the copy |
+| `BACKUP_REMOTE` | shared | empty | off-box destination; empty = no copy, no error |
+| `BACKUP_AGE_RECIPIENT` | shared | empty | age public key; **required** with `BACKUP_REMOTE` |
+| `BACKUP_TOOL` | shared | `rclone` | `rclone` or `rsync` |
+| `BACKUP_SSH` | shared | `ssh -o BatchMode=yes` | rsync's `-e` |
+| `RCLONE_CONFIG` | shared | — | read by rclone itself; the shared file points it at `/etc/skalable/backup-remote/rclone.conf` |
+
+"Shared" keys may be overridden in the app's file; "app only" keys must not
+be put in the shared one.
 
 No restart is needed after a change: each run reads the files afresh.
 
@@ -451,7 +496,9 @@ No restart is needed after a change: each run reads the files afresh.
 After a successful local dump, if `BACKUP_REMOTE` is set, the script encrypts
 the **new dump only** with [age](https://age-encryption.org) to
 `BACKUP_AGE_RECIPIENT` and copies the resulting `<name>.sql.gz.age` to
-`<BACKUP_REMOTE>/client-manager/`. The Communication app sends its archives to
+`<BACKUP_REMOTE>/client-manager/` (with `BACKUP_REMOTE` ending in `:`, such as
+`b2:` or `backup@host:`, that is `b2:client-manager`, relative to the remote's
+own starting point, not `/client-manager` at its root). The Communication app sends its archives to
 `<BACKUP_REMOTE>/communication/`, so one destination in the shared file serves
 both, each app in its own folder and every file name prefixed with its app.
 The rules:
@@ -464,6 +511,22 @@ The rules:
   destination's own (bucket lifecycle rule, a cron on the other host).
 - No credential is in the repository: they live in
   `/etc/skalable/backup-remote/`, on the server only.
+- **One credential, both apps.** The `rclone.conf` or SSH key in
+  `/etc/skalable/backup-remote/` can write *and* delete or overwrite in both
+  apps' folders (and anywhere else its account may). Whoever gets the use of
+  it — root on the box, or either app's backup job turned against it — can
+  wipe the off-box history of both. Limit what it can do at the destination:
+  - a bucket with **versioning** (deleted or overwritten objects are kept for
+    a lifecycle period) or **object lock**, and an access key without
+    delete rights where the provider allows it (B2 application keys, S3
+    policies);
+  - over SSH, force the key to write-only `rrsync` in the target's
+    `authorized_keys`, e.g.
+    `command="rrsync -wo -no-del /backups/skalable",restrict ssh-ed25519 AAAA...`
+    (see `rrsync(1)`; the backup never needs to read or delete);
+  - or one key per app: put a second key or `rclone.conf` in
+    `/etc/skalable/backup-remote/` and point this app's `BACKUP_SSH` /
+    `RCLONE_CONFIG` at it in `/etc/client-manager/backup-env`.
 - **Never put a secret in `BACKUP_REMOTE`** (no password or key in an URL or
   an rclone connection string): it is printed in the journal on every run.
   Credentials go in `rclone.conf` or the SSH key.
@@ -520,7 +583,8 @@ sudo apt-get install -y rsync age
 sudo ssh-keygen -t ed25519 -N '' -C skalable-backup -f /etc/skalable/backup-remote/id_ed25519
 ssh-keyscan -t ed25519 <host> | sudo tee /etc/skalable/backup-remote/known_hosts
 # put id_ed25519.pub in the target account's authorized_keys (ideally a
-# dedicated account, restricted to that directory, e.g. with rrsync), and
+# dedicated account, restricted to write-only in that directory with
+# rrsync -wo -no-del, see "One credential, both apps" above), and
 # create /backups/skalable there: rsync creates the client-manager/ folder
 # in it, not the folders above
 sudoedit /etc/skalable/backup-remote.env
@@ -551,8 +615,9 @@ place of step 0's copy:
 ### Follow-ups
 
 - Choose the off-box destination and turn the copy on (above).
-- A dedicated deploy user for the CI key, separate from the admin account
-  `ubuntu` ("Who can read the dumps").
+- Close the `ubuntu` → root path through `/srv/communication/units`
+  (separate task), then a deploy user per app for the CI keys, separate from
+  the admin account `ubuntu` ("Who can read the dumps").
 - Alerting: a failed run is only visible in `systemctl --failed` and the
   journal. An `OnFailure=` unit that notifies somewhere is the next step, once
   a channel is chosen.

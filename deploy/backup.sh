@@ -172,7 +172,13 @@ age -r "${BACKUP_AGE_RECIPIENT}" -o "${encrypted}" -- "${final}" \
 case "${BACKUP_REMOTE_SUBDIR}" in
   ''|.|..|*[!A-Za-z0-9._-]*) fail "BACKUP_REMOTE_SUBDIR must be one plain folder name, got '${BACKUP_REMOTE_SUBDIR}' (local dump kept: ${final})" ;;
 esac
-dest="${BACKUP_REMOTE%/}/${BACKUP_REMOTE_SUBDIR}"
+# A destination ending in ':' (rclone's "remote:", rsync's "host:") is the
+# remote's own starting point; a '/' after it would make the path absolute,
+# at the root of the remote host or bucket.
+case "${BACKUP_REMOTE}" in
+  *:) dest="${BACKUP_REMOTE}${BACKUP_REMOTE_SUBDIR}" ;;
+  *)  dest="${BACKUP_REMOTE%/}/${BACKUP_REMOTE_SUBDIR}" ;;
+esac
 log "copying $(basename -- "${encrypted}") to ${dest}/ with ${BACKUP_TOOL}"
 case "${BACKUP_TOOL}" in
   rclone)
