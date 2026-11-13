@@ -14,27 +14,32 @@
 #   3. fsyncs it and renames it into place (atomic within one directory)
 #   4. deletes all but the newest BACKUP_KEEP dumps — never the new one
 #   5. if BACKUP_REMOTE is set, encrypts the new dump with age for
-#      BACKUP_AGE_RECIPIENT and copies the encrypted file off the box.
-#      Without a recipient it refuses: a dump never leaves in clear.
+#      BACKUP_AGE_RECIPIENT and copies the encrypted file to
+#      <BACKUP_REMOTE>/<BACKUP_REMOTE_SUBDIR>/. Without a recipient it
+#      refuses: a dump never leaves in clear.
 #
 # Any failure exits non-zero, so the unit shows as failed in
 # `systemctl status` and the reason is in the journal. A failed or refused
 # off-box copy still leaves the local dump in place.
 #
-# Settings (environment; the unit reads /etc/client-manager/backup-env if it
-# exists, and nothing in it is required):
-#   BACKUP_DIR            where dumps go       (/var/backups/client-manager)
-#   BACKUP_KEEP           how many to keep     (14 — two weeks of nightly runs)
-#   BACKUP_REMOTE         off-box destination  (empty: no copy, and no error)
-#   BACKUP_AGE_RECIPIENT  age public key       (required with BACKUP_REMOTE)
-#   BACKUP_TOOL           rclone | rsync       (rclone)
-#   BACKUP_SSH            rsync's -e command   (ssh -o BatchMode=yes)
+# Settings (environment). The unit reads, in this order, each one optional:
+#   /etc/skalable/backup-remote.env   off-box settings shared by every
+#                                     Skalable app on this box
+#   /etc/client-manager/backup-env    this app's own; overrides the above
+#   BACKUP_DIR            where dumps go           (/var/backups/client-manager)
+#   BACKUP_KEEP           how many to keep         (14 — two weeks of nightly runs)
+#   BACKUP_REMOTE         off-box destination      (empty: no copy, and no error)
+#   BACKUP_REMOTE_SUBDIR  this app's folder in it  (client-manager)
+#   BACKUP_AGE_RECIPIENT  age public key           (required with BACKUP_REMOTE)
+#   BACKUP_TOOL           rclone | rsync           (rclone)
+#   BACKUP_SSH            rsync's -e command       (ssh -o BatchMode=yes)
 #   RCLONE_CONFIG         read by rclone itself, if BACKUP_TOOL=rclone
 set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/client-manager}"
 BACKUP_KEEP="${BACKUP_KEEP:-14}"
 BACKUP_REMOTE="${BACKUP_REMOTE:-}"
+BACKUP_REMOTE_SUBDIR="${BACKUP_REMOTE_SUBDIR:-client-manager}"
 BACKUP_AGE_RECIPIENT="${BACKUP_AGE_RECIPIENT:-}"
 BACKUP_TOOL="${BACKUP_TOOL:-rclone}"
 BACKUP_SSH="${BACKUP_SSH:-ssh -o BatchMode=yes}"
@@ -160,17 +165,33 @@ encrypted="${outgoing}/${name}.age"
 age -r "${BACKUP_AGE_RECIPIENT}" -o "${encrypted}" -- "${final}" \
   || fail "age encryption failed (check BACKUP_AGE_RECIPIENT; local dump kept: ${final})"
 
-log "copying $(basename -- "${encrypted}") to ${BACKUP_REMOTE} with ${BACKUP_TOOL}"
+# Each app has its own folder at the destination, so one remote shared by
+# every app on the box (/etc/skalable/backup-remote.env) never mixes their
+# files (the names are prefixed too). One plain path segment: it must not be
+# able to climb out of BACKUP_REMOTE or into another app's folder.
+case "${BACKUP_REMOTE_SUBDIR}" in
+  ''|.|..|*[!A-Za-z0-9._-]*) fail "BACKUP_REMOTE_SUBDIR must be one plain folder name, got '${BACKUP_REMOTE_SUBDIR}' (local dump kept: ${final})" ;;
+esac
+# A destination ending in ':' (rclone's "remote:", rsync's "host:") is the
+# remote's own starting point; a '/' after it would make the path absolute,
+# at the root of the remote host or bucket.
+case "${BACKUP_REMOTE}" in
+  *:) dest="${BACKUP_REMOTE}${BACKUP_REMOTE_SUBDIR}" ;;
+  *)  dest="${BACKUP_REMOTE%/}/${BACKUP_REMOTE_SUBDIR}" ;;
+esac
+log "copying $(basename -- "${encrypted}") to ${dest}/ with ${BACKUP_TOOL}"
 case "${BACKUP_TOOL}" in
   rclone)
     command -v rclone >/dev/null || fail "BACKUP_TOOL=rclone but rclone is not installed (local dump kept: ${final})"
-    rclone copy --no-traverse -- "${encrypted}" "${BACKUP_REMOTE}" \
-      || fail "rclone copy to ${BACKUP_REMOTE} failed (local dump kept: ${final})"
+    rclone copy --no-traverse -- "${encrypted}" "${dest}" \
+      || fail "rclone copy to ${dest} failed (local dump kept: ${final})"
     ;;
   rsync)
     command -v rsync >/dev/null || fail "BACKUP_TOOL=rsync but rsync is not installed (local dump kept: ${final})"
-    rsync --times --chmod=F600 -e "${BACKUP_SSH}" -- "${encrypted}" "${BACKUP_REMOTE%/}/" \
-      || fail "rsync to ${BACKUP_REMOTE} failed (local dump kept: ${final})"
+    # rsync creates the last folder of the path (the app's) if missing, not
+    # the ones above it: BACKUP_REMOTE itself must exist.
+    rsync --times --chmod=F600 -e "${BACKUP_SSH}" -- "${encrypted}" "${dest}/" \
+      || fail "rsync to ${dest} failed (local dump kept: ${final})"
     ;;
   *)
     fail "BACKUP_TOOL must be rclone or rsync, got '${BACKUP_TOOL}' (local dump kept: ${final})"
