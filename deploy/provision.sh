@@ -48,6 +48,26 @@ step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 ok()   { printf '\033[32m  %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m  %s\033[0m\n' "$*"; }
 
+# Everything below runs as root from this checkout — the units, the backup
+# script that runs as postgres every night, the sudoers rule. So install only
+# what is committed, and say which commit: a stray edit in ~/client_manager
+# would otherwise be installed as root without anyone having reviewed it.
+command -v git >/dev/null 2>&1 || { echo "git is required (to check ${REPO})" >&2; exit 1; }
+# --show-toplevel, not just "inside some repository": a copy of deploy/
+# dropped inside an unrelated checkout must not pass for this one.
+if [ "$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "${REPO}" && pwd -P)" ] \
+   || ! git -C "${REPO}" rev-parse --verify -q HEAD >/dev/null; then
+  echo "${REPO} is not a git checkout — clone the repository and run this from it" >&2
+  exit 1
+fi
+if ! git -C "${REPO}" diff --quiet HEAD --; then
+  echo "${REPO} has uncommitted changes to tracked files:" >&2
+  git -C "${REPO}" status --short --untracked-files=no >&2
+  echo "Refusing to install them as root. Commit, stash or 'git checkout -- .' first." >&2
+  exit 1
+fi
+printf '\033[1m==> installing from %s at %s\033[0m\n' "${REPO}" "$(git -C "${REPO}" rev-parse HEAD)"
+
 step "1/6  Packages"
 sudo apt-get update -qq
 sudo apt-get install -y -qq postgresql apache2-utils curl >/dev/null
@@ -144,17 +164,29 @@ ok "units installed and enabled (not started — there is no release yet)"
 # action needs to be password-free. Scoped to exactly these two units rather
 # than granting blanket sudo. Validated BEFORE it lands: a file with a syntax
 # error in sudoers.d breaks every sudo on the box.
+#
+# An existing file that differs is reported, not overwritten: it is either a
+# deliberate hand edit or an older rule, and silently rewriting a file that
+# grants root-run commands is the wrong default either way. The test runs
+# through sudo because /etc/sudoers.d is 0750 root — a plain [ -f ] as
+# ${APP_USER} is always false.
 SUDOERS=/etc/sudoers.d/client-manager
-if [ ! -f "$SUDOERS" ]; then
-  sudoers_tmp="$(mktemp)"
-  echo "${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service" \
-    > "$sudoers_tmp"
+sudoers_tmp="$(mktemp)"
+echo "${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service" \
+  > "$sudoers_tmp"
+if ! sudo test -f "$SUDOERS"; then
   sudo visudo -c -q -f "$sudoers_tmp"
   sudo install -m 440 -o root -g root "$sudoers_tmp" "$SUDOERS"
-  rm -f "$sudoers_tmp"
   sudo visudo -c -q
   ok "sudoers rule for the two restarts"
+elif sudo cmp -s "$SUDOERS" "$sudoers_tmp"; then
+  ok "sudoers rule for the two restarts already in place"
+else
+  warn "${SUDOERS} differs from the rule this script would write — left as is:"
+  sudo diff -u "$SUDOERS" "$sudoers_tmp" | sed 's/^/    /' || true
+  warn "review it; to take the expected rule, delete the file and re-run this script"
 fi
+rm -f "$sudoers_tmp"
 
 # --- nightly Postgres backup ------------------------------------------------
 #

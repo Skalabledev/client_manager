@@ -16,8 +16,10 @@
 [Unit]
 Description=Client Manager Postgres backup (pg_dumpall)
 After=postgresql.service
-# The file names carry a UTC timestamp and retention sorts on it: wait for
-# the clock to be set after a boot before the Persistent= catch-up run.
+# Ordering only, and weak: time-sync.target waits for an actual NTP sync only
+# if systemd-time-wait-sync.service is enabled, which Ubuntu does not do by
+# default. A wrong clock at boot is handled by the script instead: it never
+# deletes the dump it just wrote (see "retention" in backup.sh).
 After=time-sync.target
 
 [Service]

@@ -60,18 +60,10 @@ umask 077
 [ -d "${BACKUP_DIR}" ] || fail "${BACKUP_DIR} does not exist (run deploy/provision.sh)"
 [ -w "${BACKUP_DIR}" ] || fail "${BACKUP_DIR} is not writable by $(id -un)"
 
-# UTC so names sort chronologically across DST changes; the rotation below
-# relies on lexical order being age order.
-stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-name="${PREFIX}-${stamp}.sql.gz"
-final="${BACKUP_DIR}/${name}"
-tmp="${BACKUP_DIR}/.${name}.partial"
+tmp=""
 outgoing=""
-
-[ ! -e "${final}" ] || fail "${final} already exists"
-
 cleanup() {
-  rm -f -- "${tmp}"
+  if [ -n "${tmp}" ]; then rm -f -- "${tmp}"; fi
   if [ -n "${outgoing}" ]; then rm -rf -- "${outgoing}"; fi
 }
 trap cleanup EXIT
@@ -85,10 +77,31 @@ trap 'exit 130' INT
 find "${BACKUP_DIR}" -maxdepth 1 \( -name ".${PREFIX}-*.partial" -o -name '.outgoing.*' \) \
   -mmin +1440 -exec rm -rf -- {} +
 
+# UTC so names sort chronologically across DST changes; the rotation below
+# relies on lexical order being age order. One name per second: a second run
+# within the same second (two `systemctl start` in a row, a run by hand next
+# to the timer's) waits for the next second rather than collide. The name is
+# claimed by creating its .partial file with noclobber, which is atomic, and
+# only kept if no finished dump already has it.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  name="${PREFIX}-${stamp}.sql.gz"
+  final="${BACKUP_DIR}/${name}"
+  candidate="${BACKUP_DIR}/.${name}.partial"
+  if ( set -o noclobber; : > "${candidate}" ) 2>/dev/null; then
+    tmp="${candidate}"
+    [ -e "${final}" ] || break
+    rm -f -- "${tmp}"
+    tmp=""
+  fi
+  sleep 1
+done
+[ -n "${tmp}" ] || fail "could not claim a dump name in ${BACKUP_DIR} after 10 tries"
+
 log "dumping the cluster to ${final}"
 # pipefail makes a pg_dumpall failure fail this line even though gzip, the
 # last command in the pipe, succeeded.
-pg_dumpall --clean --if-exists | gzip -6 > "${tmp}" || fail "pg_dumpall failed"
+pg_dumpall --clean --if-exists | gzip -6 > "${tmp}" || fail "pg_dumpall | gzip failed (see above; disk full?)"
 
 gzip -t "${tmp}" || fail "gzip integrity check failed on ${tmp}"
 # Read the whole stream rather than piping into `grep -q`, which would close
@@ -99,6 +112,7 @@ fi
 
 sync -- "${tmp}"
 mv -- "${tmp}" "${final}"
+tmp=""
 sync -- "${BACKUP_DIR}"
 log "wrote $(du -h -- "${final}" | cut -f1) to ${final}"
 
