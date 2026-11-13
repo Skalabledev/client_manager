@@ -658,3 +658,69 @@ Things to keep in mind:
 - The assistant **never sends mail**. It writes drafts into « Brouillons » and
   that is the whole of its outbound capability — there is no send tool for it
   to reach for.
+
+## 10. What the API is built from
+
+The API binary is generated at deploy time, so four things decide what ships.
+All four are pinned, and each moves only in a commit of its own:
+
+| | pinned in | currently |
+|---|---|---|
+| the `trust` compiler | `deploy.yml`, *Check out the trust compiler* | `05f5b2c` |
+| the Rust toolchain | `deploy.yml`, `dtolnay/rust-toolchain@…` | `1.98.1` |
+| `BH-World/common` | `deploy/api.Cargo.lock` | `2e6d95ba` |
+| crates.io dependencies | `deploy/api.Cargo.lock` | 212 packages |
+
+trust writes `out/` with no `Cargo.lock` and depends on `common` by git URL
+with no rev, so left alone every deploy would take `common`'s default-branch
+HEAD and the newest compatible release of every crate. The workflow copies
+`deploy/api.Cargo.lock` into `out/` after generation and builds with
+`cargo build --locked`. The committed lockfile is the 13 Nov 2026 build's
+resolution (run 43458177803, the release production runs): same 212
+packages, and every crate that run's log names, `common` included, at the
+same version — a local build from it compiles the identical 188 crates.
+
+### When the build fails on the lockfile
+
+`--locked` refuses to touch the lockfile, so the build stops with *"cannot
+update the lock file … because --locked was passed to prevent this"* (exit
+101, then the workflow's own error pointing here) whenever the generated
+`out/main/Cargo.toml` asks for something the lockfile does not have. That
+happens after a trust bump, or after a `client_manager.tr` change that makes
+trust emit a different dependency list (trust adds crates per feature: an
+authenticated route pulls in `BH-World/auth`, another storage kind its own
+client crates). A `.tr` change that only adds entities, fields or plain
+routes leaves the dependency list alone and builds against the existing
+lockfile. Nothing is
+deployed when it fails; production keeps running the previous release.
+
+### Bumping on purpose
+
+Regenerate the lockfile with the **pinned** trust, not a local checkout of
+trust master (`dev.sh` uses that one, and its dependency list can differ):
+
+```bash
+# in a scratch clone of trust-env/trust, at the rev deploy.yml pins
+git checkout 05f5b2c5698cf46b2fc978f20fd0da1a0d2fcfff
+cargo build --release --bin trust
+
+# in this repo (needs read access to BH-World/common over ssh)
+/path/to/trust/target/release/trust client_manager.tr > /dev/null
+cp deploy/api.Cargo.lock out/Cargo.lock
+
+cd out
+cargo update --workspace                    # dependency list changed: add what is
+                                            # missing, keep every other pin
+# or, deliberately, one of:
+cargo update -p common                      # common -> its current HEAD
+cargo update -p common --precise <full-sha> # common -> a given commit
+cargo update                                # everything -> latest compatible
+cargo build --release --locked              # must pass before committing
+cd ..
+cp out/Cargo.lock deploy/api.Cargo.lock
+git diff --stat deploy/api.Cargo.lock
+```
+
+Commit the lockfile alone (or with the trust bump that required it) and say
+in the message which packages moved. Read the `common` diff between the old
+and new revs before shipping it — the API links it directly.
