@@ -1,0 +1,19 @@
+# /etc/systemd/system/client-manager-backup.timer
+#
+# Runs client-manager-backup.service once a night. Daily is the right grain
+# for a CRM edited by hand during the day; the dump itself takes seconds.
+
+[Unit]
+Description=Nightly Client Manager Postgres backup
+
+[Timer]
+# Server local time, in the quiet hours. The jitter keeps it off the exact
+# minute of anything else scheduled on the box.
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=15min
+# Catch up after a reboot or downtime that spanned 03:15, rather than skipping
+# a night.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

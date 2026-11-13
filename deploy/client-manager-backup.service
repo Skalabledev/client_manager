@@ -1,0 +1,69 @@
+# /etc/systemd/system/client-manager-backup.service
+#
+# One dump of the Postgres cluster into /var/backups/client-manager.
+# Fired by client-manager-backup.timer once a night; run one now with
+#   sudo systemctl start client-manager-backup.service
+# The work is in deploy/backup.sh, installed as
+# /usr/local/sbin/client-manager-backup. Installed by deploy/provision.sh
+# only — a deploy never touches it. See DEPLOYMENT.md section 7.
+#
+# Runs as `postgres`: pg_dumpall needs a superuser to read the roles' password
+# hashes (without them a restore leaves client_manager unable to log in with
+# the password in shared/env), and `postgres` reaches the cluster by peer
+# authentication over the local socket, so no password is stored anywhere for
+# this. Root is not needed at any point.
+
+[Unit]
+Description=Client Manager Postgres backup (pg_dumpall)
+After=postgresql.service
+# Ordering only, and weak: time-sync.target waits for an actual NTP sync only
+# if systemd-time-wait-sync.service is enabled, which Ubuntu does not do by
+# default. A wrong clock at boot is handled by the script instead: it never
+# deletes the dump it just wrote (see "retention" in backup.sh).
+After=time-sync.target
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+UMask=0077
+
+# Optional and not in git: retention and the off-box destination. Missing is
+# fine (the leading "-"): every setting has a default and no copy is made.
+# Root-owned outside /srv, so the deploy user cannot rewrite what runs here.
+EnvironmentFile=-/etc/client-manager/backup-env
+
+ExecStart=/usr/local/sbin/client-manager-backup
+
+# Stay out of the way of the live services while dumping.
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+
+# --- hardening ---
+# The only place it writes. The off-box tool's config and keys
+# (/etc/client-manager/backup-remote) are read-only to it.
+ReadWritePaths=/var/backups/client-manager
+# rclone wants a cache directory; the private /tmp is the writable one.
+Environment=XDG_CACHE_HOME=/tmp
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+# AF_UNIX for the Postgres socket; INET only matters for the off-box copy.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

@@ -13,7 +13,8 @@
 #   2. creates the client_manager role and the 8 per-infra databases
 #   3. applies schema.sql + seed.sql, once
 #   4. creates /srv/client-manager/{releases,shared} and shared/env
-#   5. installs both systemd units
+#   5. installs both systemd units, and the nightly Postgres backup (its
+#      timer, unit, script, /etc/client-manager and /var/backups/client-manager)
 #   6. installs the nginx site and the basic-auth password file
 #
 # It deliberately does NOT run certbot: that needs DNS for the subdomain to
@@ -47,10 +48,44 @@ step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 ok()   { printf '\033[32m  %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m  %s\033[0m\n' "$*"; }
 
+# Everything below runs as root from this checkout — the units, the backup
+# script that runs as postgres every night, the sudoers rule. So install only
+# what is committed, and say which commit: a stray edit in ~/client_manager
+# would otherwise be installed as root without anyone having reviewed it.
+command -v git >/dev/null 2>&1 || { echo "git is required (to check ${REPO})" >&2; exit 1; }
+# --show-toplevel, not just "inside some repository": a copy of deploy/
+# dropped inside an unrelated checkout must not pass for this one.
+if [ "$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "${REPO}" && pwd -P)" ] \
+   || ! git -C "${REPO}" rev-parse --verify -q HEAD >/dev/null; then
+  echo "${REPO} is not a git checkout — clone the repository and run this from it" >&2
+  exit 1
+fi
+if ! git -C "${REPO}" diff --quiet HEAD --; then
+  echo "${REPO} has uncommitted changes to tracked files:" >&2
+  git -C "${REPO}" status --short --untracked-files=no >&2
+  echo "Refusing to install them as root. Commit, stash or 'git checkout -- .' first." >&2
+  exit 1
+fi
+printf '\033[1m==> installing from %s at %s\033[0m\n' "${REPO}" "$(git -C "${REPO}" rev-parse HEAD)"
+
 step "1/6  Packages"
 sudo apt-get update -qq
 sudo apt-get install -y -qq postgresql apache2-utils curl >/dev/null
 ok "postgresql $(psql --version | awk '{print $3}'), htpasswd present"
+
+# age encrypts the off-box copy of the backups (DEPLOYMENT.md section 7). It is
+# in Ubuntu's universe component from 22.04 on; on a release or mirror without
+# it, say so rather than fail the whole provision — it is only needed once an
+# off-box destination is configured.
+if command -v age >/dev/null 2>&1; then
+  ok "age present"
+elif apt-cache show age >/dev/null 2>&1; then
+  sudo apt-get install -y -qq age >/dev/null
+  ok "age installed"
+else
+  warn "no 'age' package in the configured apt sources — the off-box backup copy"
+  warn "will refuse to run until age is installed (DEPLOYMENT.md section 7)"
+fi
 
 step "2/6  Database role and databases"
 if sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'" | grep -q 1; then
@@ -127,14 +162,90 @@ ok "units installed and enabled (not started — there is no release yet)"
 
 # The deploy restarts these two services over SSH without a TTY, so that one
 # action needs to be password-free. Scoped to exactly these two units rather
-# than granting blanket sudo.
+# than granting blanket sudo. Validated BEFORE it lands: a file with a syntax
+# error in sudoers.d breaks every sudo on the box.
+#
+# An existing file that differs is reported, not overwritten: it is either a
+# deliberate hand edit or an older rule, and silently rewriting a file that
+# grants root-run commands is the wrong default either way. The test runs
+# through sudo because /etc/sudoers.d is 0750 root — a plain [ -f ] as
+# ${APP_USER} is always false.
 SUDOERS=/etc/sudoers.d/client-manager
-if [ ! -f "$SUDOERS" ]; then
-  echo "${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service" \
-    | sudo tee "$SUDOERS" >/dev/null
-  sudo chmod 440 "$SUDOERS"
-  sudo visudo -cf "$SUDOERS" >/dev/null && ok "sudoers rule for the two restarts"
+sudoers_tmp="$(mktemp)"
+echo "${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service" \
+  > "$sudoers_tmp"
+if ! sudo test -f "$SUDOERS"; then
+  sudo visudo -c -q -f "$sudoers_tmp"
+  sudo install -m 440 -o root -g root "$sudoers_tmp" "$SUDOERS"
+  sudo visudo -c -q
+  ok "sudoers rule for the two restarts"
+elif sudo cmp -s "$SUDOERS" "$sudoers_tmp"; then
+  ok "sudoers rule for the two restarts already in place"
+else
+  warn "${SUDOERS} differs from the rule this script would write — left as is:"
+  sudo diff -u "$SUDOERS" "$sudoers_tmp" | sed 's/^/    /' || true
+  warn "review it; to take the expected rule, delete the file and re-run this script"
 fi
+rm -f "$sudoers_tmp"
+
+# --- nightly Postgres backup ------------------------------------------------
+#
+# Installed here and ONLY here: the deploy never installs units or scripts,
+# because anything the deploy user could stage for root to install would make
+# that user root. A change to any unit or to backup.sh lands when this script
+# is re-run by hand (DEPLOYMENT.md section 7).
+#
+# Nothing below lives where ${APP_USER} can write (/srv/client-manager is
+# theirs, chown -R'd above):
+#   /var/backups/client-manager   the dumps — postgres 0700, files 0600
+#   /etc/client-manager/backup-env  settings — root 0600, read by systemd
+#   /etc/client-manager/backup-remote  off-box tool config and keys —
+#       root:postgres 0750, files 0640: postgres reads them, cannot change them
+sudo install -d -m 700 -o postgres -g postgres /var/backups/client-manager
+sudo install -d -m 755 -o root -g root /etc/client-manager
+sudo install -d -m 750 -o root -g postgres /etc/client-manager/backup-remote
+sudo find /etc/client-manager/backup-remote -mindepth 1 -type f \
+  -exec chown root:postgres {} + -exec chmod 640 {} +
+ok "/var/backups/client-manager (postgres 0700), /etc/client-manager/backup-remote (root:postgres 0750)"
+
+BACKUP_ENV=/etc/client-manager/backup-env
+if sudo test -f "$BACKUP_ENV"; then
+  ok "backup-env already exists — contents left untouched"
+else
+  {
+    echo "# Read by client-manager-backup.service (systemd EnvironmentFile)."
+    echo "# Not in git. Every value is optional; see DEPLOYMENT.md section 7."
+    echo "# One KEY=value per line; avoid \$, quotes and backslashes in values."
+    echo "#"
+    echo "# Dumps kept on this server, newest first."
+    echo "BACKUP_KEEP=14"
+    echo "#"
+    echo "# Off-box copy of each new dump. EMPTY = no copy, and no error."
+    echo "# Setting it REQUIRES BACKUP_AGE_RECIPIENT (an age public key, age1...):"
+    echo "# the copy is encrypted to it, and refused without it."
+    echo "# rclone: BACKUP_REMOTE=<remote>:<path>, with RCLONE_CONFIG below."
+    echo "# rsync:  BACKUP_REMOTE=user@host:/path, BACKUP_TOOL=rsync, and"
+    echo "#         BACKUP_SSH=ssh -i /etc/client-manager/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/client-manager/backup-remote/known_hosts"
+    echo "BACKUP_REMOTE="
+    echo "BACKUP_AGE_RECIPIENT="
+    echo "BACKUP_TOOL=rclone"
+    echo "RCLONE_CONFIG=/etc/client-manager/backup-remote/rclone.conf"
+  } | sudo tee "$BACKUP_ENV" >/dev/null
+  ok "wrote backup-env (no off-box copy configured)"
+fi
+# Re-asserted on every run, whoever touched it since.
+sudo chown root:root "$BACKUP_ENV"
+sudo chmod 600 "$BACKUP_ENV"
+
+sudo install -m 755 -o root -g root "${REPO}/deploy/backup.sh" /usr/local/sbin/client-manager-backup
+sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.service" /etc/systemd/system/
+sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.timer" /etc/systemd/system/
+sudo systemctl daemon-reload
+# Unlike the two services, the timer can start now: Postgres is already up.
+# Restarted as well, so a changed schedule takes effect on a re-run.
+sudo systemctl enable --now client-manager-backup.timer
+sudo systemctl restart client-manager-backup.timer
+ok "backup timer enabled — next run: $(systemctl show -p NextElapseUSecRealtime --value client-manager-backup.timer)"
 
 step "6/6  Dashboard secrets and nginx"
 
