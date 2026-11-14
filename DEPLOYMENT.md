@@ -80,22 +80,45 @@ Repository **secrets**:
 
 | Name | What it is |
 |---|---|
-| `GH_BUILD_TOKEN` | Read access to `trust-env/trust`, `BH-World/common`, `BH-World/auth` |
+| `GH_BUILD_TOKEN` | Fine-grained token, *Contents: read* on `BH-World/common` only |
 | `DEPLOY_SSH_KEY` | Private key whose public half is in `~ubuntu/.ssh/authorized_keys` |
 | `DEPLOY_KNOWN_HOSTS` | The server's host key, pinned |
 
-**`GH_BUILD_TOKEN` must be a token, not a deploy key.** GitHub refuses to
-register the same deploy key on more than one repository. Only the two
-BH-World crates are private — `trust-env/trust` is public and needs no
-credential.
+**What the build reads.** The only private repository the build touches is
+`BH-World/common`, at the commit pinned in `deploy/api.Cargo.lock` (§10).
+`trust-env/trust` is public. `BH-World/auth` is not a dependency today: trust
+only adds it for authenticated routes, and that change would need a new
+lockfile anyway, at which point the token gains that repository too.
 
-The token currently stored is the `gh` CLI's own OAuth token, which carries
-full `repo` scope across every repository the account can see. That was the
-quickest way to a working pipeline, but it is broader than this build needs.
-Worth replacing with a fine-grained PAT limited to *Contents: read* on
-`BH-World/common` and `BH-World/auth` — and note the CLI token is revoked
-whenever `gh auth logout` runs, which would break deploys with no obvious
-cause.
+As of 14 Nov 2026 the secret holds the `gh` CLI's own OAuth token, with full
+`repo` scope over every repository the account sees, and revoked by any
+`gh auth logout`. To replace or rotate it with a fine-grained token:
+
+1. GitHub → Settings → Developer settings → Personal access tokens →
+   *Fine-grained tokens* → *Generate new token*. Resource owner
+   **BH-World**; *Only select repositories*: **BH-World/common**;
+   Repository permissions: **Contents: Read-only** (Metadata: Read-only is
+   added by GitHub); nothing else. Expiration: one year, with a reminder to
+   rotate. If BH-World is not offered as resource owner, or the token stays
+   *pending*, an owner of BH-World must allow fine-grained tokens for the
+   organisation or approve the request.
+2. Store it from your machine; `gh` prompts for the value, so it never lands
+   in a shell history:
+   `gh secret set GH_BUILD_TOKEN --repo Skalabledev/client_manager`
+3. Check it: `gh workflow run deploy.yml --repo Skalabledev/client_manager --ref main`,
+   then `gh run watch`. The *Check the API's dependencies against the
+   lockfile* step (`cargo fetch --locked`) is the one that reads
+   `BH-World/common` with the token. The run redeploys the current `main`.
+4. Only once that run is green, retire the old credential. For the CLI's
+   OAuth token, `gh auth refresh` (or GitHub → Settings → Applications →
+   Authorized OAuth Apps → GitHub CLI → Revoke, then `gh auth login`)
+   replaces it; this also signs that account's local `gh` out.
+
+If the organisation does not allow fine-grained tokens: a read-only deploy
+key on `BH-World/common` now works (one repository, one key), at the cost of
+loading it into an ssh-agent in the workflow instead of the `insteadOf`
+rewrite; or a GitHub App installed on `BH-World/common` with Contents: read,
+minting a short-lived token per run.
 
 Generate the deploy key and pin the host key:
 
