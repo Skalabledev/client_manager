@@ -24,8 +24,10 @@ WorkingDirectory=/srv/client-manager/current/api
 Environment=HOST=127.0.0.1
 Environment=PORT=3010
 
-# The eight <INFRA>_DB_URL variables. Not in git; written by provision.sh.
-EnvironmentFile=/srv/client-manager/shared/env
+# The eight <INFRA>_DB_URL variables. Not in git; written by provision.sh,
+# edited with `sudoedit`. root:ubuntu 0640 under /etc, not /srv: systemd reads
+# it as root, so it must sit where ubuntu cannot swap it for a link.
+EnvironmentFile=/etc/client-manager/env
 
 ExecStart=/srv/client-manager/current/api/client-manager-api
 

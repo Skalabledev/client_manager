@@ -9,7 +9,7 @@
 #
 # Runs as `postgres`: pg_dumpall needs a superuser to read the roles' password
 # hashes (without them a restore leaves client_manager unable to log in with
-# the password in shared/env), and `postgres` reaches the cluster by peer
+# the password in /etc/client-manager/env), and `postgres` reaches the cluster by peer
 # authentication over the local socket, so no password is stored anywhere for
 # this. Root is not needed at any point. The off-box credentials in
 # /etc/skalable/backup-remote/ (shared with the Communication app's backup)
