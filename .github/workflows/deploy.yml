@@ -3,11 +3,10 @@ name: Deploy
 # Builds both halves of the app and ships them to the VPS.
 #
 # The `trust` compiler comes from the public trust-env/trust, so it needs no
-# credential. The generated crate's `common` and `auth` dependencies are
-# private (BH-World) and cargo fetches them over ssh://git@github.com, so
-# GH_BUILD_TOKEN is wired in with a git `insteadOf` rewrite — a token rather
-# than deploy keys, because GitHub will not let one deploy key serve two
-# repositories.
+# credential. The generated crate's one private dependency is BH-World/common
+# (pinned in deploy/api.Cargo.lock), which cargo fetches over
+# ssh://git@github.com, so GH_BUILD_TOKEN is wired in with a git `insteadOf`
+# rewrite. It only needs Contents: read on BH-World/common (DEPLOYMENT.md §2).
 #
 # Layout on the server mirrors /srv/communication: releases/<sha>, a `current`
 # symlink, and shared/ for things that must outlive a release. The swap,
