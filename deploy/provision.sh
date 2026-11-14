@@ -2,8 +2,10 @@
 # One-time server setup for client-manager. Run ON THE VPS, as a user with
 # sudo, from a checkout of this repository:
 #
-#   git clone git@github.com:Skalabledev/client_manager.git ~/client_manager
-#   cd ~/client_manager && ./deploy/provision.sh
+#   git clone git@github.com:Skalabledev/client_manager.git ~/client_manager-git
+#   cd ~/client_manager-git && ./deploy/provision.sh
+#
+# (~/client_manager-git is the clone's name on the VPS as of 14 Nov 2026.)
 #
 # Safe to re-run: every step checks before it acts. It does NOT touch the two
 # sites already on this box (skalable.fr on :3000, communication on :3001).
@@ -30,6 +32,12 @@ DB_USER="${DB_USER:-client_manager}"
 APP_USER="${APP_USER:-ubuntu}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Written into the nginx config as root through sed: a hostname only.
+if ! [[ "${DOMAIN}" =~ ^[a-z0-9.-]+$ ]]; then
+  echo "DOMAIN must be a plain lower-case hostname, got: ${DOMAIN}" >&2
+  exit 1
+fi
+
 # One database per Trust `psql` infra, named after the entity lowercased.
 # These names are not a choice — they are what the generated code connects to.
 DATABASES=(pipelinestage client contact tag clienttag timelineentry reminder appsetting)
@@ -53,7 +61,7 @@ warn() { printf '\033[33m  %s\033[0m\n' "$*"; }
 
 # Everything below runs as root from this checkout — the units, the backup
 # script that runs as postgres every night, the sudoers rule. So install only
-# what is committed, and say which commit: a stray edit in ~/client_manager
+# what is committed, and say which commit: a stray edit in the checkout
 # would otherwise be installed as root without anyone having reviewed it.
 command -v git >/dev/null 2>&1 || { echo "git is required (to check ${REPO})" >&2; exit 1; }
 # --show-toplevel, not just "inside some repository": a copy of deploy/
@@ -191,7 +199,7 @@ check_env() {
     case "${kind}" in
       "regular file:${APP_USER}:1"|"regular empty file:${APP_USER}:1") ;;
       *) echo "refusing to migrate ${old}: ${kind} (expected a regular file owned by ${APP_USER}, one link)." >&2
-         echo "Nothing installed. Inspect it (ls -la $(dirname "${old}")), restore a plain file, re-run." >&2
+         echo "Nothing moved, no unit installed. Inspect it (ls -la $(dirname "${old}")), restore a plain file, re-run." >&2
          exit 1 ;;
     esac
   fi
@@ -228,7 +236,7 @@ retire_env() {
   elif [ -f "${old}" ]; then
     if ! as_app cat -- "${old}" | sudo cmp -s - "${new}"; then
       warn "${old} differs from ${new}, which is the one in use."
-      warn "compare before deleting the old one: sudo diff ${old}.migrated-* ${new}"
+      warn "compare before deleting the old one: diff ${old}.migrated-* ${new}"
     fi
     retired="${old}.migrated-$(date -u +%Y%m%dT%H%M%SZ)"
     as_app mv -- "${old}" "${retired}"

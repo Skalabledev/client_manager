@@ -32,7 +32,7 @@ mailbox (section 8).**
 
 ```bash
 ssh ubuntu@51.68.220.148
-cd ~/client_manager && ./deploy/set-password.sh
+cd ~/client_manager-git && ./deploy/set-password.sh
 ```
 
 The current password is a random string nobody knows — deliberately, so it
@@ -110,18 +110,22 @@ ssh-keyscan -t ed25519 51.68.220.148   # -> DEPLOY_KNOWN_HOSTS
 ### b. On the server
 
 ```bash
-git clone git@github.com:Skalabledev/client_manager.git ~/client_manager
-cd ~/client_manager
+git clone git@github.com:Skalabledev/client_manager.git ~/client_manager-git
+cd ~/client_manager-git
 ./deploy/provision.sh
 ```
+
+The clone on the VPS is `~/client_manager-git` (as of 14 Nov 2026); the
+commands in this file use that name. Use yours if it differs.
 
 It installs Postgres, creates the eight databases from `dev-setup/schema.sql`,
 seeds the pipeline stages, writes `/etc/client-manager/env` with a
 generated database password and `/etc/client-manager/web-env` with the
 dashboard's secrets (section 2d), installs both systemd units and the nightly
 backup (section 7), adds a narrowly scoped sudoers rule for the two
-`systemctl restart` calls the deploy makes, and prompts for the basic-auth
-username and password.
+`systemctl restart` calls the deploy makes. (There is no basic-auth prompt
+any more: the dashboard has its own login, section 3; set its password with
+`./deploy/set-password.sh`.)
 
 **The deploy never installs systemd units or scripts** — it only swaps the
 release and restarts the two services. A change to any file under `deploy/`
@@ -193,9 +197,17 @@ cannot choose what systemd reads.
    `/etc/client-manager/web-env` when it exists and otherwise, with a note,
    the old `shared/web-env` (as `ubuntu`, without sudo). Everything keeps
    working on the box as it is.
-2. **Then pull and re-run `provision.sh`** (section 2b, the `git ls-remote`
-   check included). Not while a deploy runs. On its first run since the
-   change it:
+2. **Then pull and re-run `provision.sh`** (section 2b). This repository's
+   `provision.sh` does **not** compare the checkout with `origin/main` (it
+   only refuses uncommitted changes): compare by hand first -- `git -C
+   ~/client_manager-git rev-parse HEAD` on the box against `git ls-remote
+   git@github.com:Skalabledev/client_manager.git refs/heads/main` run on
+   your own machine (section 7, "Who can read the dumps"). Not while a deploy
+   runs. **Communication's `provision.sh` must have been re-run with its own
+   move to `/etc` first**: these files are group `ubuntu`, and only that
+   version of `communication-backup.service` hides `/etc/client-manager` from
+   `comm-backup`, which runs with the `ubuntu` group. On its first run since
+   the change it:
    - refuses, and moves nothing, if either `shared/env` or `shared/web-env`
      is a link, a hard link or anything but a plain file owned by `ubuntu`
      (both are checked before either is copied);
@@ -215,7 +227,7 @@ cannot choose what systemd reads.
 3. **Check**, then delete the old copies:
 
 ```bash
-cd ~/client_manager && git pull --ff-only && ./deploy/provision.sh
+cd ~/client_manager-git && git pull --ff-only && ./deploy/provision.sh
 sudo stat -c '%U:%G %a %n' /etc/client-manager /etc/client-manager/env /etc/client-manager/web-env
                       # root:root 755, then root:ubuntu 640 twice
 grep -h '^EnvironmentFile=' /etc/systemd/system/client-manager-{api,web}.service   # /etc/client-manager/env, web-env
@@ -453,7 +465,7 @@ Even then, `ubuntu` stays one step from root through its admin:
 - it can plant something in its own `~/.bashrc`, `~/.profile`, `PATH` or
   aliases that the next `sudo` the admin types runs as root (a fake `sudo`
   earlier in `PATH` captures the password too);
-- it can change `~/client_manager`, which `provision.sh` runs from as root.
+- it can change `~/client_manager-git`, which `provision.sh` runs from as root.
   `provision.sh` refuses uncommitted changes and prints the commit it
   installs, but a commit made on the box passes that check. Before running
   it, compare that commit with the one GitHub has — read GitHub's from your
@@ -461,7 +473,7 @@ Even then, `ubuntu` stays one step from root through its admin:
 
 ```bash
 # on the server
-git -C ~/client_manager rev-parse HEAD
+git -C ~/client_manager-git rev-parse HEAD
 # on your machine: must print the same sha
 git ls-remote git@github.com:Skalabledev/client_manager.git refs/heads/main
 ```
@@ -705,7 +717,7 @@ sudoedit /etc/skalable/backup-remote.env
 #   BACKUP_AGE_RECIPIENT=age1...
 #   BACKUP_TOOL=rclone
 #   RCLONE_CONFIG=/etc/skalable/backup-remote/rclone.conf
-cd ~/client_manager && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
+cd ~/client_manager-git && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
 sudo systemctl start client-manager-backup.service && journalctl -u client-manager-backup.service -n 20 --no-pager
 ```
 
@@ -725,7 +737,7 @@ sudoedit /etc/skalable/backup-remote.env
 #   BACKUP_AGE_RECIPIENT=age1...
 #   BACKUP_TOOL=rsync
 #   BACKUP_SSH=ssh -i /etc/skalable/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/skalable/backup-remote/known_hosts
-cd ~/client_manager && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
+cd ~/client_manager-git && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
 sudo systemctl start client-manager-backup.service && journalctl -u client-manager-backup.service -n 20 --no-pager
 ```
 
@@ -772,7 +784,7 @@ byte).
 
 ```bash
 ssh ubuntu@51.68.220.148
-cd ~/client_manager && ./deploy/set-mail.sh
+cd ~/client_manager-git && ./deploy/set-mail.sh
 ```
 
 It prompts for the password (so it never enters a shell history), writes
@@ -859,7 +871,7 @@ resume.
 ```bash
 claude setup-token          # on your laptop — needs a browser
 ssh ubuntu@51.68.220.148
-cd ~/client_manager && ./deploy/set-agent-token.sh
+cd ~/client_manager-git && ./deploy/set-agent-token.sh
 ```
 
 It prompts for the token (so it never enters a shell history), writes

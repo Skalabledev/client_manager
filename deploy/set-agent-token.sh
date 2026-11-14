@@ -52,7 +52,12 @@ esac
 
 # An API key sitting alongside the token would win: the CLI prefers a key
 # whenever one is present, so a leftover here silently bills the wrong account.
-if grep -q '^ANTHROPIC_API_KEY=.\+' "$WEB_ENV" 2>/dev/null; then
+# Unreadable must not pass for "no key": fail rather than skip the check.
+if [ ! -r "$WEB_ENV" ]; then
+  echo "cannot read $WEB_ENV as $(id -un) — it should be root:ubuntu 0640; re-run deploy/provision.sh" >&2
+  exit 1
+fi
+if grep -q '^ANTHROPIC_API_KEY=.\+' "$WEB_ENV"; then
   echo "refusing: ANTHROPIC_API_KEY is set in $WEB_ENV and takes precedence over the token." >&2
   echo "remove that line first, or delete the token and pay by API key instead." >&2
   exit 1
