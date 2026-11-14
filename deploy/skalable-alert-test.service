@@ -1,0 +1,53 @@
+# /etc/systemd/system/skalable-alert-test.service
+#
+# Sends "[Skalable] test d'alerte", to check /etc/skalable/alerts.env:
+#   sudo systemctl start skalable-alert-test.service
+#   journalctl -u skalable-alert-test -n 20 --no-pager
+# Fails, and says why, when nothing could be sent -- an empty ALERT_TO
+# included. Installed by deploy/provision.sh only. See DEPLOYMENT.md
+# section 11.
+
+[Unit]
+Description=Skalable alert mail: test
+
+[Service]
+Type=oneshot
+User=skalable-alert
+Group=skalable-alert
+EnvironmentFile=-/etc/skalable/alerts.env
+ExecStart=/usr/local/sbin/skalable-alert --test
+TimeoutStartSec=2min
+
+# --- hardening ---
+# Reads nothing of the apps: every app's settings, the backups, the backup
+# credentials and the live data are out of sight. (alerts.env itself is read
+# by systemd, as root, before it drops to skalable-alert.)
+InaccessiblePaths=-/etc/client-manager -/etc/communication -/etc/saas
+InaccessiblePaths=-/etc/skalable/backup-remote -/etc/skalable/backup-remote.env
+InaccessiblePaths=-/var/backups -/srv
+UMask=0077
+# No core dump: one would hold the SMTP password.
+LimitCORE=0
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+# AF_UNIX: systemctl show, over the system bus. INET: SMTP, DNS, the TLS checks.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

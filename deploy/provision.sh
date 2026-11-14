@@ -17,9 +17,11 @@
 #   4. creates /srv/client-manager/{releases,shared}, and the two settings
 #      files /etc/client-manager/env and web-env (root:ubuntu 0640) -- moving
 #      the old /srv/client-manager/shared/{env,web-env} there on first run
-#   5. installs both systemd units, and the nightly Postgres backup (its
-#      timer, unit, script, /etc/client-manager, the shared /etc/skalable and
-#      /var/backups/client-manager)
+#   5. installs both systemd units, the alert mails shared by every Skalable
+#      app on the box (msmtp, the skalable-alert user and script, its units,
+#      the daily checks and their timer, /etc/skalable/alerts.env), and the
+#      nightly Postgres backup (its timer, unit, script, /etc/client-manager,
+#      the shared /etc/skalable and /var/backups/client-manager)
 #   6. installs the nginx site
 #
 # It deliberately does NOT run certbot: that needs DNS for the subdomain to
@@ -103,7 +105,9 @@ stage() {
 }
 for f in client-manager-api.service client-manager-web.service \
          client-manager-backup.service client-manager-backup.timer \
-         backup.sh nginx.conf; do
+         backup.sh nginx.conf \
+         alert.sh checks.sh skalable-alert@.service skalable-alert-test.service \
+         skalable-checks.service skalable-checks.timer; do
   stage "${f}"
 done
 
@@ -111,6 +115,27 @@ step "1/6  Packages"
 sudo apt-get update -qq
 sudo apt-get install -y -qq postgresql apache2-utils curl >/dev/null
 ok "postgresql $(psql --version | awk '{print $3}'), htpasswd present"
+
+# msmtp sends the alert mails (section 11). msmtp alone: not msmtp-mta, which
+# would take over /usr/sbin/sendmail. Noninteractive: the package asks whether
+# to enable its AppArmor profile; the default (no) is what skalable-alert
+# expects -- the profile would forbid its passwordeval.
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  msmtp ca-certificates >/dev/null
+ok "msmtp $(msmtp --version | awk 'NR==1 {print $3}')"
+# An msmtp AppArmor profile in enforce mode (enabled at some point by
+# dpkg-reconfigure, or shipped enforced by a later release) forbids the
+# `printenv` msmtp's passwordeval runs: every alert would fail to log in.
+if command -v aa-status >/dev/null 2>&1 \
+   && sudo aa-status 2>/dev/null \
+      | sed -n '/profiles are in enforce mode/,/profiles are in complain mode/p' \
+      | grep -q msmtp; then
+  warn "an msmtp AppArmor profile is in ENFORCE mode: it blocks the password"
+  warn "lookup skalable-alert relies on, so no alert can be sent. Disable it:"
+  warn "  sudo ln -sf /etc/apparmor.d/usr.bin.msmtp /etc/apparmor.d/disable/"
+  warn "  sudo apparmor_parser -R /etc/apparmor.d/usr.bin.msmtp"
+  warn "(or: sudo dpkg-reconfigure msmtp, and answer no), then re-run the test mail"
+fi
 
 # age encrypts the off-box copy of the backups (DEPLOYMENT.md section 7). It is
 # in Ubuntu's universe component from 22.04 on; on a release or mirror without
@@ -390,6 +415,104 @@ else
   warn "${SUDOERS} differs from the rule this script would write — left as is:"
   sudo diff -u "$SUDOERS" "$sudoers_tmp" | sed 's/^/    /' || true
   warn "review it; to take the expected rule, delete the file and re-run this script"
+fi
+
+# --- alert mails -------------------------------------------------------------
+#
+# Shared by every Skalable app on the box: this repository owns them, the
+# Communication app's units use them (OnFailure=skalable-alert@%n.service, its
+# LinkedIn check). Installed here and ONLY here, like the backup below. See
+# DEPLOYMENT.md section 11.
+#
+#   skalable-alert                    system user the alert units run as; no
+#                                     login, no home, owns nothing
+#   /usr/local/sbin/skalable-alert    deploy/alert.sh -- root 0755
+#   /usr/local/sbin/skalable-checks   deploy/checks.sh -- root 0755
+#   /etc/skalable/alerts.env          recipient and SMTP login -- root 0600,
+#                                     read by systemd for the alert units only
+sudo install -d -m 755 -o root -g root /etc/skalable
+if ! id skalable-alert >/dev/null 2>&1; then
+  sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
+    --shell /usr/sbin/nologin --comment "Skalable alert mails" skalable-alert
+  ok "created system user skalable-alert"
+fi
+
+ALERTS_ENV=/etc/skalable/alerts.env
+if sudo test -L "${ALERTS_ENV}" || { sudo test -e "${ALERTS_ENV}" && ! sudo test -f "${ALERTS_ENV}"; }; then
+  echo "refusing: ${ALERTS_ENV} exists and is not a regular file -- inspect it" >&2
+  exit 1
+fi
+# Never overwritten: it is edited by hand once created. Every key is there,
+# empty: no recipient means alerts are logged, not mailed.
+if sudo test -f "${ALERTS_ENV}"; then
+  ok "${ALERTS_ENV} exists, left alone"
+else
+  sudo tee "${STAGE}/alerts.env" >/dev/null <<'ALERTSEOF'
+# Alert mails of this box (skalable-alert): failed backups, certificates
+# about to expire, backups that stopped running, LinkedIn accounts to
+# reconnect. See DEPLOYMENT.md section 11 of the client_manager repository.
+# Read by systemd (EnvironmentFile) for the alert units only, before they
+# drop to the skalable-alert user: one KEY=value per line. Put the password
+# between single quotes -- SMTP_PASSWORD='...' -- so that $, ", `, \, # and
+# spaces are kept as they are; the only character it cannot contain is the
+# single quote itself. root 0600, not in git. Edit with:
+#   sudoedit /etc/skalable/alerts.env
+# (to copy the contact@ password without printing it, open both files at
+# once and copy from one editor buffer to the other:
+#   sudoedit /etc/client-manager/web-env /etc/skalable/alerts.env)
+# then send a test:
+#   sudo systemctl start skalable-alert-test.service
+#   journalctl -u skalable-alert-test -n 20 --no-pager
+#
+# ALERT_TO: where alerts go; several addresses comma-separated.
+# EMPTY ALERT_TO = no mail at all: alerts are only written to the journal.
+#
+# ALERT_FROM, SMTP_USER, SMTP_PASSWORD: the mailbox that sends them. The
+# simplest is the contact@ mailbox the CRM already uses: MAIL_ADDRESS from
+# /etc/client-manager/web-env into ALERT_FROM and SMTP_USER, MAIL_PASSWORD
+# into SMTP_PASSWORD. A mailbox made for this works the same. Keep
+# ALERT_FROM equal to the login: OVH may refuse any other sender. Either of
+# ALERT_FROM and SMTP_USER left empty takes the other's value.
+#
+# SMTP_HOST, SMTP_PORT: empty means ssl0.ovh.net and 465 (TLS from the first
+# byte). Another port means STARTTLS, required.
+ALERT_TO=
+ALERT_FROM=
+SMTP_USER=
+SMTP_PASSWORD=
+SMTP_HOST=
+SMTP_PORT=
+ALERTSEOF
+  sudo install -m 600 -o root -g root "${STAGE}/alerts.env" "${ALERTS_ENV}"
+  ok "wrote ${ALERTS_ENV} (no recipient yet: alerts are only logged)"
+fi
+# Re-asserted on every run, whoever touched it since.
+sudo chown root:root "${ALERTS_ENV}"
+sudo chmod 600 "${ALERTS_ENV}"
+
+sudo install -m 755 -o root -g root "${STAGE}/alert.sh" /usr/local/sbin/skalable-alert
+sudo install -m 755 -o root -g root "${STAGE}/checks.sh" /usr/local/sbin/skalable-checks
+alert_units_changed=""
+for unit in skalable-alert@.service skalable-alert-test.service \
+            skalable-checks.service skalable-checks.timer; do
+  if sudo cmp -s "${STAGE}/${unit}" "/etc/systemd/system/${unit}"; then
+    ok "${unit} unchanged"
+  else
+    sudo install -m 644 -o root -g root "${STAGE}/${unit}" "/etc/systemd/system/${unit}"
+    alert_units_changed="${alert_units_changed} ${unit}"
+    ok "${unit} installed"
+  fi
+done
+sudo systemctl daemon-reload
+sudo systemctl enable --now skalable-checks.timer
+# enable --now leaves a running timer on its old schedule.
+case " ${alert_units_changed} " in
+  *" skalable-checks.timer "*) sudo systemctl restart skalable-checks.timer ;;
+esac
+ok "daily checks enabled -- next run: $(systemctl show -p NextElapseUSecRealtime --value skalable-checks.timer)"
+if ! sudo grep -qE '^ALERT_TO=[^[:space:]]' "${ALERTS_ENV}"; then
+  warn "ALERT_TO is empty in ${ALERTS_ENV}: alerts go to the journal only."
+  warn "Fill it in (sudoedit ${ALERTS_ENV}), then: sudo systemctl start skalable-alert-test.service"
 fi
 
 # --- nightly Postgres backup ------------------------------------------------

@@ -26,6 +26,7 @@ That layout deliberately mirrors `/srv/communication` on the same box.
 | Postgres | 18.6, 8 databases seeded |
 | Services | `client-manager-api` :3010, `client-manager-web` :3011 |
 | Deploy workflow | green; push to `main` ships a release |
+| Alerts | mail on a failed backup, a certificate under 21 days, a backup that stopped running (section 11) — **off until `ALERT_TO` is set** |
 
 **Two things left for you: set the dashboard password, and connect the
 mailbox (section 8).**
@@ -522,7 +523,9 @@ lacks), fsyncs it, and only then renames it into place. `pipefail` means a
 failed `pg_dumpall` fails the run even though `gzip` succeeded. Any failure
 exits non-zero, so it shows in `systemctl status` / `systemctl --failed` and
 the reason is in the journal; a failed run never rotates out a good dump.
-Nothing alerts you yet — see "Follow-ups" below.
+A failed run also mails an alert (`OnFailure=skalable-alert@%n.service`), and
+the daily checks mail when no run has succeeded for 36 hours — section 11,
+once `ALERT_TO` is filled in.
 
 Why `postgres`: `pg_dumpall` needs a superuser to read the role password
 hashes — without them a restore leaves `client_manager` unable to log in with
@@ -792,9 +795,8 @@ place of step 0's copy:
   section 2d, and in Communication's and the portal's repositories:
   re-run each `provision.sh`); then a deploy user per app
   for the CI keys, separate from the admin account `ubuntu`.
-- Alerting: a failed run is only visible in `systemctl --failed` and the
-  journal. An `OnFailure=` unit that notifies somewhere is the next step, once
-  a channel is chosen.
+- Alerting: in place (section 11); fill in `/etc/skalable/alerts.env` and
+  send the test mail.
 - A restore drill on the VPS itself.
 
 ## 8. The mailbox
@@ -1014,3 +1016,161 @@ git diff --stat deploy/api.Cargo.lock
 Commit the lockfile alone (or with the trust bump that required it) and say
 in the message which packages moved. Read the `common` diff between the old
 and new revs before shipping it — the API links it directly.
+
+
+---
+
+## 11. Alerts
+
+One mechanism for the whole box, owned by this repository and used by the
+Communication app too: a mail to `ALERT_TO` when something needs a human.
+Nothing is sent when everything is fine, and nothing at all until
+`/etc/skalable/alerts.env` names a recipient (alerts are then only written to
+the journal).
+
+### What sends a mail
+
+| when | subject | sent by |
+|---|---|---|
+| a nightly backup fails (CRM or Communication) | `[Skalable] échec : <unit>` | `OnFailure=skalable-alert@%n.service` in `client-manager-backup.service` and `communication-backup.service`, at once |
+| a certificate of `clients.skalable.fr`, `saas.skalable.fr`, `comm.skalable.fr` or `skalable.fr` expires within 21 days, or the site does not answer on 443 with a certificate trusted and valid for its name | `[Skalable] vérifications : N problème(s)` | `skalable-checks`, daily |
+| a backup's timer is not active, its last run failed, or no run succeeded for 36 hours (backups not installed are skipped) | same mail | `skalable-checks`, daily |
+| the daily checks themselves crash | `[Skalable] échec : skalable-checks.service` | `OnFailure=` |
+| a LinkedIn account has expired or expires within 7 days, or that check failed | `[Skalable] LinkedIn : …` | Communication's `communication-linkedin-check` (its DEPLOYMENT.md, section 7) |
+
+Each problem is mailed once per day while it lasts (the checks run daily, at
+07:30 + up to 30 min, `Persistent=true`), a failed backup once per failure.
+certbot renews 30 days ahead, so 21 days left means renewal has been failing
+for over a week. A mail holds names, dates, systemd states and the command to
+look further — never a journal excerpt, a secret, a client record or an
+account name.
+
+### How it works
+
+| | |
+|---|---|
+| `/usr/local/sbin/skalable-alert` | `deploy/alert.sh`, root 0755. `skalable-alert "<subject>"` with the body on stdin; `--unit-failed <unit>`; `--test` |
+| `/usr/local/sbin/skalable-checks` | `deploy/checks.sh`, root 0755 |
+| `skalable-alert@.service` | the `OnFailure=` target: mails the failed unit's result, exit code, start and end times |
+| `skalable-alert-test.service` | sends a test mail; **fails** if nothing could be sent, an empty `ALERT_TO` included |
+| `skalable-checks.service` / `.timer` | the daily checks |
+| `/etc/skalable/alerts.env` | the settings below, root:root 0600 |
+| user `skalable-alert` | system user, no login, no home, owns nothing |
+
+`provision.sh` installs all of it (msmtp too: the `msmtp` package alone, not
+`msmtp-mta`, so `/usr/sbin/sendmail` is left alone), writes `alerts.env` with
+every key empty if it is absent, never overwrites it, and re-asserts its
+owner and mode on every run. As with the backup, a deploy installs none of
+this; a change lands when `provision.sh` is re-run.
+
+**Who sees the SMTP password.** systemd reads `alerts.env` as root and hands
+it to the alert units only, which run as `skalable-alert`. That user exists
+for this: no app runs as it, and its units cannot see any app's settings,
+data or backups (`InaccessiblePaths=` on `/etc/client-manager`,
+`/etc/communication`, `/etc/saas`, `/etc/skalable/backup-remote*`,
+`/var/backups`, `/srv`), with the same sandbox as the backup units otherwise.
+The password reaches msmtp through its environment (msmtp's `passwordeval`
+runs `printenv SMTP_PASSWORD`), and only msmtp's: the scripts take it out of
+their own environment first, so `systemctl`, `openssl` or `date` never
+inherit it. It is never on a command line (readable by every user in
+`/proc`), never in a file — the msmtp configuration, built per run in the
+unit's private `/tmp`, holds no password; `LimitCORE=0` rules out a core
+dump — and never in the journal. msmtp's own messages are not logged either (a server reply can
+quote addresses), only its exit code with a hint, for instance
+`alert send failed (msmtp exit 77: authentication refused (SMTP_USER / SMTP_PASSWORD))`.
+The Communication app's LinkedIn check reads its database as another user,
+that cannot read `alerts.env`; only the mail is sent as `skalable-alert`.
+
+Subject and body are cleaned before sending: control characters (CR and LF
+included, so nothing can add a header) and invalid UTF-8 are dropped, the
+subject is cut to 120 characters and prefixed with `[Skalable] `, the body to
+64 KiB.
+
+### Settings
+
+`/etc/skalable/alerts.env`, systemd `EnvironmentFile` syntax: one `KEY=value`
+per line. **Put the password between single quotes**,
+`SMTP_PASSWORD='...'`: inside them systemd keeps `$`, `"`, `` ` ``, `\`, `#`
+and spaces as they are (checked on systemd 259). The one character it cannot
+hold is the single quote itself; change such a password at OVH. Unquoted, a
+backslash or a quote would be eaten. The addresses, host and port need no
+quotes.
+
+| variable | default | |
+|---|---|---|
+| `ALERT_TO` | empty | recipient, or several comma-separated. **Empty: no mail**, alerts only logged |
+| `ALERT_FROM` | `SMTP_USER` | sender address |
+| `SMTP_USER` | `ALERT_FROM` | SMTP login |
+| `SMTP_PASSWORD` | — | required once `ALERT_TO` is set; between single quotes |
+| `SMTP_HOST` | `ssl0.ovh.net` | |
+| `SMTP_PORT` | `465` | 465: TLS from the first byte; any other port: STARTTLS, required. The server's certificate is checked against the system's CAs |
+
+The simplest sender is the contact@ mailbox the dashboard already uses
+(section 8): its `MAIL_ADDRESS` in `ALERT_FROM` and `SMTP_USER`, its
+`MAIL_PASSWORD` in `SMTP_PASSWORD`. A mailbox created for alerts works the
+same, and changing the contact@ password then does not silence the alerts.
+Keep `ALERT_FROM` equal to the login: OVH may refuse another sender.
+
+For tests or a new site, the checks also read `CHECK_TLS_HOSTS`
+(space-separated), `CHECK_TLS_DAYS` and `CHECK_BACKUP_MAX_AGE` (seconds) from
+the same file; leave them out normally.
+
+### Turn it on, test it
+
+```bash
+ssh ubuntu@51.68.220.148
+sudo grep '^MAIL_ADDRESS=' /etc/client-manager/web-env   # the contact@ login, if you reuse it
+sudoedit /etc/client-manager/web-env /etc/skalable/alerts.env
+#   both files open in one editor: copy MAIL_PASSWORD's value from the first
+#   into SMTP_PASSWORD='...' in the second, without it ever being printed;
+#   fill in ALERT_TO, ALERT_FROM, SMTP_USER; leave web-env unchanged
+sudo systemctl start skalable-alert-test.service
+journalctl -u skalable-alert-test -n 20 --no-pager  # "alert sent: [Skalable] test d'alerte"
+```
+
+No restart is needed: every alert reads the file afresh. If the test fails,
+the journal line says why (empty `ALERT_TO`, a malformed address, or msmtp's
+exit code: 77 is a refused login, 69 a refused sender or recipient, 75 a
+network problem).
+
+A backup failure, without breaking a backup — this sends exactly the mail a
+failed `client-manager-backup` would, with its real (successful) state in the
+body:
+
+```bash
+sudo systemctl start skalable-alert@client-manager-backup.service
+```
+
+The daily checks, now (nothing is mailed if all is well; the journal says
+`all checks OK`):
+
+```bash
+sudo systemctl start skalable-checks.service
+journalctl -u skalable-checks -n 30 --no-pager
+systemctl list-timers skalable-checks.timer
+```
+
+### What it does not cover
+
+- The box itself down, or its network: nothing on it can send a mail then.
+  An outside uptime monitor (on `https://clients.skalable.fr`, say) is the
+  complement.
+- A mail that cannot be sent: logged (`alert send failed`), and the alert unit
+  fails, but nothing retries it. The next day's checks mail again.
+- Disk space, memory, the apps' own health: not checked yet. A new check goes
+  in `deploy/checks.sh`, as one more line in the daily mail.
+
+The target is the VPS's Ubuntu 26.04 (systemd 259, uutils coreutils). Tested
+in throwaway Ubuntu 26.04 and 24.04 containers against a local SMTPS server:
+not yet on the VPS.
+
+**AppArmor.** The `msmtp` package ships an AppArmor profile, off unless
+enabled through `dpkg-reconfigure msmtp`. Enforced, it forbids the
+`printenv` that `passwordeval` runs, and every alert fails to log in.
+`provision.sh` warns when `aa-status` lists an msmtp profile in enforce
+mode; to turn it off:
+
+```bash
+sudo ln -sf /etc/apparmor.d/usr.bin.msmtp /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/usr.bin.msmtp
+```

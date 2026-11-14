@@ -24,6 +24,10 @@ After=postgresql.service
 # default. A wrong clock at boot is handled by the script instead: it never
 # deletes the dump it just wrote (see "retention" in backup.sh).
 After=time-sync.target
+# A failed run mails "[Skalable] échec : client-manager-backup.service"
+# (DEPLOYMENT.md section 11). skalable-checks also mails, daily, if no run
+# has succeeded for 36 hours.
+OnFailure=skalable-alert@%n.service
 
 [Service]
 Type=oneshot
