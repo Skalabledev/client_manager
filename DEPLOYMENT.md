@@ -133,10 +133,12 @@ runs as root and as `postgres`.
 
 Why the deploy does not do it: this repository's deploy needs no sudo beyond
 the two restarts, and letting it stage files for root to install would hand
-root to any key that logs in as `ubuntu`. That is **already the case today**,
-though, through the Communication app's deploy rules on the same box — not
-something this repository adds or can contain. See "Who can read the dumps"
-in section 7 for the actual sudo rules and what they mean.
+root to any key that logs in as `ubuntu`. Until the Communication app's
+change that stops its deploys installing units is deployed **and** its
+`provision.sh` re-run on the box, that is the case anyway, through
+Communication's old deploy rules on the same box — not something this
+repository adds or can contain. See "Who can read the
+dumps" in section 7 for the sudo rules and what they mean.
 
 It stops short of enabling the nginx site, because the site references a TLS
 certificate that does not exist yet and enabling it early would break `nginx
@@ -291,8 +293,8 @@ sudo), and from anything that gets only their privileges.
 
 It does **not** protect them from anything that can open a shell as
 `ubuntu` — this repository's CI deploy key included — as long as the
-Communication app's deploy rules exist. What `ubuntu` has, as checked with
-`sudo -n -l` on 13 Nov 2026:
+Communication app's old deploy rules exist. What `ubuntu` had, as checked
+with `sudo -n -l` on 13 Nov 2026:
 
 - `(ALL : ALL) ALL`, **with** its password: `ubuntu` is the admin account.
 - **Without** password (`NOPASSWD`):
@@ -309,13 +311,58 @@ Communication app's deploy rules exist. What `ubuntu` has, as checked with
     `communication-scheduler.{service,timer}`,
     `communication-metrics.{service,timer}`).
 
-`/srv/communication/units/` is writable by `ubuntu`. Any shell as `ubuntu`
-can therefore write a unit with `User=root` there, install it, run
-`daemon-reload` and restart it: root, without the password. This is a known
-problem, tracked in a separate task (the fix is on the Communication side).
-Until it is fixed, treat every key that logs in as `ubuntu` as a root key.
+`/srv/communication/units/` is writable by `ubuntu`. With those rules any
+shell as `ubuntu` can write a unit with `User=root` there, install it, run
+`daemon-reload` and restart it: root, without the password. The fix is on the
+Communication side: its deploy no longer installs units, and its
+`provision.sh` narrows `/etc/sudoers.d/communication-deploy` to
+`systemctl restart communication-web` alone. While those old rules are on the
+box, treat every key that logs in as `ubuntu` as a root key.
 
-Even once it is, `ubuntu` stays one step from root through its admin:
+Once Communication's deploy no longer installs units and its `provision.sh`
+has been re-run on the box, the expected `sudo -l -U ubuntu` is (`Defaults`
+lines omitted; the order follows the files in `/etc/sudoers.d`):
+
+```
+    (ALL : ALL) ALL
+    (root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service
+    (root) NOPASSWD: /usr/bin/systemctl restart communication-web
+    (root) NOPASSWD: /usr/bin/systemctl restart saas-web, /usr/bin/systemctl status saas-web
+    (root) NOPASSWD: /usr/bin/systemctl restart skalable-web, /usr/bin/systemctl status skalable-web
+```
+
+— no `install`, `daemon-reload`, `enable` or timer rule left. What sudo
+allows is the whole protection (Communication's `provision.sh` also removes
+`/srv/communication/units`, as housekeeping only). From then on the
+password-free path to root through those rules is closed. If the list still
+shows the `install` lines, the old rules are still there and the paragraph
+above still applies. The `status` rules of `saas-web` and `skalable-web` are
+not used by their deploys either and are to be removed later, in their own
+repositories (`systemctl status` runs a pager as root).
+
+Also checked on the box, read-only, on 13 Nov 2026: `id ubuntu` lists the
+groups `ubuntu` and `sudo` only (no `lxd`, `docker` or `disk`); systemd 259;
+`skalable-web` runs as `User=ubuntu`; nothing in `/etc/systemd/system` is
+owned by `ubuntu` or world-writable, and no link there points into `/srv`.
+
+**Root files `ubuntu` can still read, whatever the sudo rules.** The API's
+`EnvironmentFile` is `/srv/client-manager/shared/env` and the dashboard's
+`shared/web-env`, under a directory `ubuntu` owns (Communication's and the
+portal's are the same), and systemd reads them **as root** before dropping to
+`User=ubuntu`. So `ubuntu` — any shell as it, this repository's CI key
+included — can replace one with a link to a root-only file in `KEY=value` or
+INI form, restart the service (or kill it and let it restart), and read the
+values from the process's `/proc/<pid>/environ`. That reaches
+`/etc/skalable/backup-remote.env` and `/etc/skalable/backup-remote/rclone.conf`
+— the **off-box backup credentials** of both apps — and any other root file
+of that shape. As long as the apps' env files live in directories `ubuntu`
+controls, count those credentials as readable by `ubuntu`. Moving them to
+`/etc/<app>/` (root 0600) is a separate task across the three apps. Until
+then, give the destination credentials that can only add — write-only or
+append-only, no delete, no overwrite ("One credential, both apps" below) —
+so a key read this way cannot erase or rewrite the copies already there.
+
+Even then, `ubuntu` stays one step from root through its admin:
 
 - it can plant something in its own `~/.bashrc`, `~/.profile`, `PATH` or
   aliases that the next `sudo` the admin types runs as root (a fake `sudo`
@@ -336,7 +383,7 @@ git ls-remote git@github.com:Skalabledev/client_manager.git refs/heads/main
 To check the sudo rules have not grown:
 
 ```bash
-sudo -l -U ubuntu      # must list exactly the rules above
+sudo -l -U ubuntu      # must list exactly the rules above (the second list once Communication is provisioned)
 ```
 
 Further hardening, not done yet: a deploy user per app for the CI keys, with
@@ -615,9 +662,13 @@ place of step 0's copy:
 ### Follow-ups
 
 - Choose the off-box destination and turn the copy on (above).
-- Close the `ubuntu` → root path through `/srv/communication/units`
-  (separate task), then a deploy user per app for the CI keys, separate from
-  the admin account `ubuntu` ("Who can read the dumps").
+- Once Communication's deploy no longer installs units, re-run its
+  `provision.sh`, which closes the `ubuntu` → root path through
+  `/srv/communication/units`, and check `sudo -l -U ubuntu` against the list
+  in "Who can read the dumps". Later: drop the unused `status` rules of
+  `saas-web` and `skalable-web`; move every app's `EnvironmentFile` out of
+  `ubuntu`'s reach (`/etc/<app>/`, root 0600); then a deploy user per app
+  for the CI keys, separate from the admin account `ubuntu`.
 - Alerting: a failed run is only visible in `systemctl --failed` and the
   journal. An `OnFailure=` unit that notifies somewhere is the next step, once
   a channel is chosen.
