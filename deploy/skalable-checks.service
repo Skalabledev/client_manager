@@ -35,6 +35,8 @@ InaccessiblePaths=-/etc/client-manager -/etc/communication -/etc/saas
 InaccessiblePaths=-/etc/skalable/backup-remote -/etc/skalable/backup-remote.env
 InaccessiblePaths=-/var/backups -/srv
 UMask=0077
+# No core dump: one would hold the SMTP password.
+LimitCORE=0
 NoNewPrivileges=true
 CapabilityBoundingSet=
 PrivateTmp=true

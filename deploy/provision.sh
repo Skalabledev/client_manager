@@ -123,6 +123,19 @@ ok "postgresql $(psql --version | awk '{print $3}'), htpasswd present"
 sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   msmtp ca-certificates >/dev/null
 ok "msmtp $(msmtp --version | awk 'NR==1 {print $3}')"
+# An msmtp AppArmor profile in enforce mode (enabled at some point by
+# dpkg-reconfigure, or shipped enforced by a later release) forbids the
+# `printenv` msmtp's passwordeval runs: every alert would fail to log in.
+if command -v aa-status >/dev/null 2>&1 \
+   && sudo aa-status 2>/dev/null \
+      | sed -n '/profiles are in enforce mode/,/profiles are in complain mode/p' \
+      | grep -q msmtp; then
+  warn "an msmtp AppArmor profile is in ENFORCE mode: it blocks the password"
+  warn "lookup skalable-alert relies on, so no alert can be sent. Disable it:"
+  warn "  sudo ln -sf /etc/apparmor.d/usr.bin.msmtp /etc/apparmor.d/disable/"
+  warn "  sudo apparmor_parser -R /etc/apparmor.d/usr.bin.msmtp"
+  warn "(or: sudo dpkg-reconfigure msmtp, and answer no), then re-run the test mail"
+fi
 
 # age encrypts the off-box copy of the backups (DEPLOYMENT.md section 7). It is
 # in Ubuntu's universe component from 22.04 on; on a release or mirror without
@@ -439,9 +452,14 @@ else
 # about to expire, backups that stopped running, LinkedIn accounts to
 # reconnect. See DEPLOYMENT.md section 11 of the client_manager repository.
 # Read by systemd (EnvironmentFile) for the alert units only, before they
-# drop to the skalable-alert user: one KEY=value per line, no quotes, no $,
-# no backslash. root 0600, not in git. Edit with:
+# drop to the skalable-alert user: one KEY=value per line. Put the password
+# between single quotes -- SMTP_PASSWORD='...' -- so that $, ", `, \, # and
+# spaces are kept as they are; the only character it cannot contain is the
+# single quote itself. root 0600, not in git. Edit with:
 #   sudoedit /etc/skalable/alerts.env
+# (to copy the contact@ password without printing it, open both files at
+# once and copy from one editor buffer to the other:
+#   sudoedit /etc/client-manager/web-env /etc/skalable/alerts.env)
 # then send a test:
 #   sudo systemctl start skalable-alert-test.service
 #   journalctl -u skalable-alert-test -n 20 --no-pager

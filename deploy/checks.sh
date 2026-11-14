@@ -27,6 +27,11 @@
 set -euo pipefail
 cd /
 export LC_ALL=C.UTF-8
+# The SMTP password (alerts.env, through the unit) is for the mail at the
+# end only: kept unexported until then, so openssl, systemctl and date never
+# get it in their environment.
+smtp_password="${SMTP_PASSWORD-}"
+unset SMTP_PASSWORD
 
 TLS_HOSTS="${CHECK_TLS_HOSTS:-clients.skalable.fr saas.skalable.fr comm.skalable.fr skalable.fr}"
 TLS_DAYS="${CHECK_TLS_DAYS:-21}"
@@ -57,8 +62,10 @@ check_tls() {
   if ! out="$(timeout 20 openssl s_client -connect "${host}:443" -servername "${host}" \
                 -verify_hostname "${host}" -verify_return_error \
                 -CAfile /etc/ssl/certs/ca-certificates.crt </dev/null 2>&1)"; then
-    reason="$(printf '%s\n' "${out}" | grep -m1 -o 'verify error:num=[0-9]*:[^\r]*' || true)"
-    [ -n "${reason}" ] || reason="$(printf '%s\n' "${out}" | grep -v '^[[:space:]]*$' | tail -n 1 || true)"
+    # The verification error if there is one, else openssl's first error
+    # line (connection refused, name not resolved, handshake failure...).
+    reason="$(printf '%s\n' "${out}" | grep -m1 -o 'verify error:num=[0-9]*:[^[:cntrl:]]*' || true)"
+    [ -n "${reason}" ] || reason="$(printf '%s\n' "${out}" | grep -m1 ':error:' || true)"
     reason="$(printf '%s' "${reason}" | tr -cd '[:print:]' | cut -c1-160)"
     issue "TLS ${host} : injoignable ou certificat refusé (${reason:-pas de détail})"
     return
@@ -104,9 +111,9 @@ show() {
 
 check_backup() {
   local unit="$1" timer="${1%.service}.timer" last what
-  local s_LoadState="" s_ActiveState="" s_Result="" s_ExecMainStatus="" s_ExecMainExitTimestamp=""
+  local s_LoadState="" s_ActiveState="" s_Result="" s_ExecMainCode="" s_ExecMainStatus="" s_ExecMainExitTimestamp=""
   local t_LoadState="" t_ActiveState="" t_LastTriggerUSec="" t_ActiveEnterTimestamp=""
-  show "${unit}" s LoadState ActiveState Result ExecMainStatus ExecMainExitTimestamp
+  show "${unit}" s LoadState ActiveState Result ExecMainCode ExecMainStatus ExecMainExitTimestamp
   if [ "${s_LoadState}" = not-found ]; then
     log "skip: ${unit} is not installed"
     return
@@ -128,7 +135,10 @@ check_backup() {
   # trigger stands in for it, so a backup that never ran is reported 36 hours
   # after its timer was enabled.
   if [ -n "${s_ExecMainExitTimestamp}" ]; then
-    if [ "${s_Result}" != success ]; then
+    # All three: after `systemctl reset-failed` a failed run shows
+    # Result=success, but its exit code (ExecMainCode 1 = exited normally,
+    # ExecMainStatus = its status) is kept.
+    if [ "${s_Result}" != success ] || [ "${s_ExecMainCode}" != 1 ] || [ "${s_ExecMainStatus}" != 0 ]; then
       issue "${unit} : dernier passage en échec le $(when "${s_ExecMainExitTimestamp}") (Result=${s_Result}, code ${s_ExecMainStatus}) ; journalctl -u ${unit} -n 50"
       return
     fi
@@ -166,4 +176,4 @@ fi
   printf -- '- %s\n' "${issues[@]}"
   printf "\nCe message est envoyé chaque jour tant qu'un problème demeure ; rien quand tout va bien.\n"
   printf "Détail : journalctl -u skalable-checks -n 50 --no-pager\n"
-} | "${ALERT}" "vérifications : ${#issues[@]} problème(s)"
+} | SMTP_PASSWORD="${smtp_password}" "${ALERT}" "vérifications : ${#issues[@]} problème(s)"

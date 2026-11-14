@@ -1070,10 +1070,12 @@ data or backups (`InaccessiblePaths=` on `/etc/client-manager`,
 `/etc/communication`, `/etc/saas`, `/etc/skalable/backup-remote*`,
 `/var/backups`, `/srv`), with the same sandbox as the backup units otherwise.
 The password reaches msmtp through its environment (msmtp's `passwordeval`
-runs `printenv SMTP_PASSWORD`): it is never on a command line (readable by
-every user in `/proc`), never in a file — the msmtp configuration, built per
-run in the unit's private `/tmp`, holds no password — and never in the
-journal. msmtp's own messages are not logged either (a server reply can
+runs `printenv SMTP_PASSWORD`), and only msmtp's: the scripts take it out of
+their own environment first, so `systemctl`, `openssl` or `date` never
+inherit it. It is never on a command line (readable by every user in
+`/proc`), never in a file — the msmtp configuration, built per run in the
+unit's private `/tmp`, holds no password; `LimitCORE=0` rules out a core
+dump — and never in the journal. msmtp's own messages are not logged either (a server reply can
 quote addresses), only its exit code with a hint, for instance
 `alert send failed (msmtp exit 77: authentication refused (SMTP_USER / SMTP_PASSWORD))`.
 The Communication app's LinkedIn check reads its database as another user,
@@ -1087,16 +1089,19 @@ subject is cut to 120 characters and prefixed with `[Skalable] `, the body to
 ### Settings
 
 `/etc/skalable/alerts.env`, systemd `EnvironmentFile` syntax: one `KEY=value`
-per line; no quotes, `$` or backslashes in a value (they do not survive
-intact — the same rule as section 8; change such a password at OVH rather
-than escape it).
+per line. **Put the password between single quotes**,
+`SMTP_PASSWORD='...'`: inside them systemd keeps `$`, `"`, `` ` ``, `\`, `#`
+and spaces as they are (checked on systemd 259). The one character it cannot
+hold is the single quote itself; change such a password at OVH. Unquoted, a
+backslash or a quote would be eaten. The addresses, host and port need no
+quotes.
 
 | variable | default | |
 |---|---|---|
 | `ALERT_TO` | empty | recipient, or several comma-separated. **Empty: no mail**, alerts only logged |
 | `ALERT_FROM` | `SMTP_USER` | sender address |
 | `SMTP_USER` | `ALERT_FROM` | SMTP login |
-| `SMTP_PASSWORD` | — | required once `ALERT_TO` is set |
+| `SMTP_PASSWORD` | — | required once `ALERT_TO` is set; between single quotes |
 | `SMTP_HOST` | `ssl0.ovh.net` | |
 | `SMTP_PORT` | `465` | 465: TLS from the first byte; any other port: STARTTLS, required. The server's certificate is checked against the system's CAs |
 
@@ -1114,8 +1119,11 @@ the same file; leave them out normally.
 
 ```bash
 ssh ubuntu@51.68.220.148
-sudo grep '^MAIL_' /etc/client-manager/web-env     # the contact@ login, if you reuse it
-sudoedit /etc/skalable/alerts.env                   # ALERT_TO, ALERT_FROM, SMTP_USER, SMTP_PASSWORD
+sudo grep '^MAIL_ADDRESS=' /etc/client-manager/web-env   # the contact@ login, if you reuse it
+sudoedit /etc/client-manager/web-env /etc/skalable/alerts.env
+#   both files open in one editor: copy MAIL_PASSWORD's value from the first
+#   into SMTP_PASSWORD='...' in the second, without it ever being printed;
+#   fill in ALERT_TO, ALERT_FROM, SMTP_USER; leave web-env unchanged
 sudo systemctl start skalable-alert-test.service
 journalctl -u skalable-alert-test -n 20 --no-pager  # "alert sent: [Skalable] test d'alerte"
 ```
@@ -1152,5 +1160,17 @@ systemctl list-timers skalable-checks.timer
 - Disk space, memory, the apps' own health: not checked yet. A new check goes
   in `deploy/checks.sh`, as one more line in the daily mail.
 
-Tested in a throwaway Ubuntu 24.04 container with systemd 255, against a
-local SMTPS server: not yet on the VPS.
+The target is the VPS's Ubuntu 26.04 (systemd 259, uutils coreutils). Tested
+in throwaway Ubuntu 26.04 and 24.04 containers against a local SMTPS server:
+not yet on the VPS.
+
+**AppArmor.** The `msmtp` package ships an AppArmor profile, off unless
+enabled through `dpkg-reconfigure msmtp`. Enforced, it forbids the
+`printenv` that `passwordeval` runs, and every alert fails to log in.
+`provision.sh` warns when `aa-status` lists an msmtp profile in enforce
+mode; to turn it off:
+
+```bash
+sudo ln -sf /etc/apparmor.d/usr.bin.msmtp /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/usr.bin.msmtp
+```

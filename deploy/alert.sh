@@ -24,7 +24,8 @@
 #                  alert is only logged, and the exit status is 0
 #   ALERT_FROM     sender address            (default: SMTP_USER)
 #   SMTP_USER      SMTP login                (default: ALERT_FROM)
-#   SMTP_PASSWORD  SMTP password             (required once ALERT_TO is set)
+#   SMTP_PASSWORD  SMTP password             (required once ALERT_TO is set;
+#                  any character but ' -- written between ' ' in alerts.env)
 #   SMTP_HOST      SMTP server               (ssl0.ovh.net)
 #   SMTP_PORT      465: TLS from the first byte; anything else: STARTTLS,
 #                  required                  (465)
@@ -37,6 +38,10 @@ set -euo pipefail
 cd /
 # Character-wise ${var:i:n} below, and English day names in the Date header.
 export LC_ALL=C.UTF-8
+# Out of the environment until msmtp runs: systemctl, iconv, date... never
+# get it.
+smtp_password="${SMTP_PASSWORD-}"
+unset SMTP_PASSWORD
 
 log()  { printf '%s\n' "$*"; }
 fail() { printf 'alert not sent: %s\n' "$*" >&2; exit 1; }
@@ -124,14 +129,12 @@ SMTP_USER="${SMTP_USER:-${ALERT_FROM}}"
 [ -n "${ALERT_FROM}" ] || fail "set ALERT_FROM (or SMTP_USER) in /etc/skalable/alerts.env"
 [[ "${ALERT_FROM}" =~ ^${ADDR}$ ]] || fail "ALERT_FROM is not an address"
 [[ "${SMTP_USER}" =~ ^[A-Za-z0-9._%+@-]{1,254}$ ]] || fail "SMTP_USER has unexpected characters"
-[ -n "${SMTP_PASSWORD:-}" ] || fail "SMTP_PASSWORD is empty in /etc/skalable/alerts.env"
+[ -n "${smtp_password}" ] || fail "SMTP_PASSWORD is empty in /etc/skalable/alerts.env"
 SMTP_HOST="${SMTP_HOST:-ssl0.ovh.net}"
 SMTP_PORT="${SMTP_PORT:-465}"
 [[ "${SMTP_HOST}" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || fail "SMTP_HOST is not a host name"
 [[ "${SMTP_PORT}" =~ ^[0-9]{1,5}$ ]] || fail "SMTP_PORT is not a port number"
 if [ "${SMTP_PORT}" = 465 ]; then starttls=off; else starttls=on; fi
-# Read by msmtp's passwordeval child, from the environment it inherits.
-export SMTP_PASSWORD
 
 command -v msmtp >/dev/null || fail "msmtp is not installed (re-run deploy/provision.sh)"
 
@@ -190,8 +193,10 @@ msgid="$(date +%s).$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')@${ALERT_FROM#*@
 } > "${work}/message"
 
 # -t: recipients from the To: header, so none is on the command line either.
+# The password is exported to this command alone (timeout, msmtp, and the
+# printenv msmtp's passwordeval runs).
 status=0
-timeout 90 msmtp --file="${work}/msmtprc" --read-recipients < "${work}/message" >/dev/null 2>&1 \
+SMTP_PASSWORD="${smtp_password}" timeout 90 msmtp --file="${work}/msmtprc" --read-recipients < "${work}/message" >/dev/null 2>&1 \
   || status=$?
 if [ "${status}" -eq 0 ]; then
   log "alert sent: ${subject}"
