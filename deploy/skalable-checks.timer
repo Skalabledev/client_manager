@@ -1,0 +1,17 @@
+# /etc/systemd/system/skalable-checks.timer
+#
+# Runs skalable-checks.service once a day, in the morning: after both nightly
+# backups (03:15 and 03:45 + jitter), so a night that failed is reported the
+# same day. Installed by deploy/provision.sh only.
+
+[Unit]
+Description=Daily Skalable checks
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+RandomizedDelaySec=30min
+# A day missed by downtime is checked at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

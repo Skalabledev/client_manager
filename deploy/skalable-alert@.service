@@ -1,0 +1,66 @@
+# /etc/systemd/system/skalable-alert@.service
+#
+# Mails "[Skalable] échec : <unit>" when <unit> fails. Not started by hand:
+# a unit asks for it with
+#   OnFailure=skalable-alert@%n.service
+# (client-manager-backup.service here, communication-backup.service in the
+# Communication repository). The mail holds the unit's systemd state
+# (result, exit code, start and end times) and the commands to look further,
+# never its journal, which can hold anything the job printed.
+# To see one arrive: sudo systemctl start skalable-alert@client-manager-backup.service
+#
+# The work is deploy/alert.sh, installed as /usr/local/sbin/skalable-alert.
+# Installed by deploy/provision.sh only -- a deploy never touches it. See
+# DEPLOYMENT.md section 11.
+#
+# Runs as skalable-alert, a system user that exists for this alone: the SMTP
+# password in /etc/skalable/alerts.env reaches only the alert units, never an
+# app or a job that reads app data.
+
+[Unit]
+Description=Skalable alert mail: %i failed
+# A unit failing in a loop (restarted by hand while debugging, say) mails at
+# most 5 times an hour.
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+User=skalable-alert
+Group=skalable-alert
+# Missing is fine (the leading "-"): no recipient, the alert is only logged.
+EnvironmentFile=-/etc/skalable/alerts.env
+ExecStart=/usr/local/sbin/skalable-alert --unit-failed %i
+TimeoutStartSec=2min
+
+# --- hardening ---
+# Reads nothing of the apps: every app's settings, the backups, the backup
+# credentials and the live data are out of sight. (alerts.env itself is read
+# by systemd, as root, before it drops to skalable-alert.)
+InaccessiblePaths=-/etc/client-manager -/etc/communication -/etc/saas
+InaccessiblePaths=-/etc/skalable/backup-remote -/etc/skalable/backup-remote.env
+InaccessiblePaths=-/var/backups -/srv
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+# AF_UNIX: systemctl show, over the system bus. INET: SMTP, DNS, the TLS checks.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

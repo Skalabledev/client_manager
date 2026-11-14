@@ -1,0 +1,60 @@
+# /etc/systemd/system/skalable-checks.service
+#
+# The daily checks: TLS certificates of the Skalable sites, and that every
+# nightly backup still runs and succeeds. One mail listing the problems,
+# nothing when all is well. Fired by skalable-checks.timer; run them now with
+#   sudo systemctl start skalable-checks.service
+#   journalctl -u skalable-checks -n 30 --no-pager
+# The work is deploy/checks.sh, installed as /usr/local/sbin/skalable-checks.
+# Installed by deploy/provision.sh only. See DEPLOYMENT.md section 11.
+#
+# Same user as the alert units, which it calls: it reads nothing but public
+# certificates and the backups' systemd state.
+
+[Unit]
+Description=Skalable daily checks (TLS expiry, backup freshness)
+Wants=network-online.target
+After=network-online.target
+# A crash of the checks themselves is a problem too (the alert unit itself
+# has no OnFailure=: no loop).
+OnFailure=skalable-alert@%n.service
+
+[Service]
+Type=oneshot
+User=skalable-alert
+Group=skalable-alert
+EnvironmentFile=-/etc/skalable/alerts.env
+ExecStart=/usr/local/sbin/skalable-checks
+TimeoutStartSec=10min
+
+# --- hardening ---
+# Reads nothing of the apps: every app's settings, the backups, the backup
+# credentials and the live data are out of sight. (alerts.env itself is read
+# by systemd, as root, before it drops to skalable-alert.)
+InaccessiblePaths=-/etc/client-manager -/etc/communication -/etc/saas
+InaccessiblePaths=-/etc/skalable/backup-remote -/etc/skalable/backup-remote.env
+InaccessiblePaths=-/var/backups -/srv
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+# AF_UNIX: systemctl show, over the system bus. INET: SMTP, DNS, the TLS checks.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
