@@ -338,7 +338,7 @@ Things worth knowing:
   Message-ID in both cases.
 
 Configuration is two environment variables, `MAIL_ADDRESS` and
-`MAIL_PASSWORD` (`web/.env.local` locally, `shared/web-env` on the server —
+`MAIL_PASSWORD` (`web/.env.local` locally, `/etc/client-manager/web-env` on the server —
 see [DEPLOYMENT.md](DEPLOYMENT.md) section 8). Unset, the screen explains
 what to add and everything else is unaffected.
 
@@ -412,7 +412,7 @@ Five things about it are worth knowing before changing it:
 
 Configuration is the `claude` binary on the machine and one environment
 variable, `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (`web/.env.local`
-locally, `shared/web-env` on the server — see [DEPLOYMENT.md](DEPLOYMENT.md)
+locally, `/etc/client-manager/web-env` on the server — see [DEPLOYMENT.md](DEPLOYMENT.md)
 section 9). Unset, the screen says so and everything else is unaffected.
 Locally it is not even needed: an interactive `claude` login leaves
 credentials the subprocess finds on its own.

@@ -2,8 +2,10 @@
 # One-time server setup for client-manager. Run ON THE VPS, as a user with
 # sudo, from a checkout of this repository:
 #
-#   git clone git@github.com:Skalabledev/client_manager.git ~/client_manager
-#   cd ~/client_manager && ./deploy/provision.sh
+#   git clone git@github.com:Skalabledev/client_manager.git ~/client_manager-git
+#   cd ~/client_manager-git && ./deploy/provision.sh
+#
+# (~/client_manager-git is the clone's name on the VPS as of 14 Nov 2026.)
 #
 # Safe to re-run: every step checks before it acts. It does NOT touch the two
 # sites already on this box (skalable.fr on :3000, communication on :3001).
@@ -12,11 +14,13 @@
 #   1. installs postgresql and apache2-utils (for htpasswd)
 #   2. creates the client_manager role and the 8 per-infra databases
 #   3. applies schema.sql + seed.sql, once
-#   4. creates /srv/client-manager/{releases,shared} and shared/env
+#   4. creates /srv/client-manager/{releases,shared}, and the two settings
+#      files /etc/client-manager/env and web-env (root:ubuntu 0640) -- moving
+#      the old /srv/client-manager/shared/{env,web-env} there on first run
 #   5. installs both systemd units, and the nightly Postgres backup (its
 #      timer, unit, script, /etc/client-manager, the shared /etc/skalable and
 #      /var/backups/client-manager)
-#   6. installs the nginx site and the basic-auth password file
+#   6. installs the nginx site
 #
 # It deliberately does NOT run certbot: that needs DNS for the subdomain to
 # already point here, which is not something this script can verify for you.
@@ -27,6 +31,12 @@ REMOTE_ROOT="${REMOTE_ROOT:-/srv/client-manager}"
 DB_USER="${DB_USER:-client_manager}"
 APP_USER="${APP_USER:-ubuntu}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Written into the nginx config as root through sed: a hostname only.
+if ! [[ "${DOMAIN}" =~ ^[a-z0-9.-]+$ ]]; then
+  echo "DOMAIN must be a plain lower-case hostname, got: ${DOMAIN}" >&2
+  exit 1
+fi
 
 # One database per Trust `psql` infra, named after the entity lowercased.
 # These names are not a choice — they are what the generated code connects to.
@@ -51,7 +61,7 @@ warn() { printf '\033[33m  %s\033[0m\n' "$*"; }
 
 # Everything below runs as root from this checkout — the units, the backup
 # script that runs as postgres every night, the sudoers rule. So install only
-# what is committed, and say which commit: a stray edit in ~/client_manager
+# what is committed, and say which commit: a stray edit in the checkout
 # would otherwise be installed as root without anyone having reviewed it.
 command -v git >/dev/null 2>&1 || { echo "git is required (to check ${REPO})" >&2; exit 1; }
 # --show-toplevel, not just "inside some repository": a copy of deploy/
@@ -68,6 +78,34 @@ if ! git -C "${REPO}" diff --quiet HEAD --; then
   exit 1
 fi
 printf '\033[1m==> installing from %s at %s\033[0m\n' "${REPO}" "$(git -C "${REPO}" rev-parse HEAD)"
+
+# Whatever lands as root below is first copied into a directory only root can
+# read (sudo mktemp -d: root, 0700) and installed from there. The copy is read
+# with ${APP_USER}'s rights, never root's: the checkout is ${APP_USER}'s, and a
+# root read would follow a link planted in it (deploy/x.service ->
+# /etc/shadow). A link is refused outright. (Communication's provision.sh goes
+# further and installs from the git objects of the checked commit; not done
+# here yet.)
+STAGE="$(sudo mktemp -d)"
+trap 'sudo rm -rf -- "${STAGE}"' EXIT
+# as_app <cmd...>: runs it as ${APP_USER}, never as root.
+as_app() {
+  if [ "$(id -un)" = "${APP_USER}" ]; then "$@"; else sudo -u "${APP_USER}" -- "$@"; fi
+}
+# stage <file under deploy/>: copies it into ${STAGE} under the same name.
+stage() {
+  local src="${REPO}/deploy/$1"
+  if [ -L "${src}" ] || [ ! -f "${src}" ]; then
+    echo "refusing to install deploy/$1: not a regular file (a link?)" >&2
+    exit 1
+  fi
+  as_app cat -- "${src}" | sudo tee "${STAGE}/$1" >/dev/null
+}
+for f in client-manager-api.service client-manager-web.service \
+         client-manager-backup.service client-manager-backup.timer \
+         backup.sh nginx.conf; do
+  stage "${f}"
+done
 
 step "1/6  Packages"
 sudo apt-get update -qq
@@ -132,9 +170,84 @@ step "4/6  Directory layout and environment"
 sudo mkdir -p "${REMOTE_ROOT}/releases" "${REMOTE_ROOT}/shared"
 sudo chown -R "${APP_USER}:${APP_USER}" "${REMOTE_ROOT}"
 
-if [ -f "${REMOTE_ROOT}/shared/env" ]; then
-  ok "shared/env already exists — left untouched"
-else
+# The two settings files live in /etc/client-manager, root:ubuntu 0640, in a
+# directory only root can write. systemd reads every EnvironmentFile as root,
+# before it drops to User=ubuntu: under /srv (ubuntu's) either file could be
+# swapped for a link to any root-only KEY=value file -- the off-box backup
+# credentials -- and read back from the process environment. ubuntu still
+# reads them; it cannot change what systemd reads. Edited with `sudoedit`, or
+# the set-*.sh scripts for the dashboard's secrets.
+ETC_DIR=/etc/client-manager
+ENV_FILE="${ETC_DIR}/env"
+WEB_ENV="${ETC_DIR}/web-env"
+OLD_ENV="${REMOTE_ROOT}/shared/env"
+OLD_WEB_ENV="${REMOTE_ROOT}/shared/web-env"
+sudo install -d -m 755 -o root -g root "${ETC_DIR}"
+
+# check_env <old> <new>: exits unless <new> is absent or a regular file, and,
+# when <new> is absent and <old> exists, unless <old> is a plain file of
+# ${APP_USER}'s with one name (stat does not follow links). Run on both pairs
+# before either is copied, so a refusal leaves nothing half-moved.
+check_env() {
+  local old="$1" new="$2" kind
+  if sudo test -L "${new}" || { sudo test -e "${new}" && ! sudo test -f "${new}"; }; then
+    echo "refusing: ${new} exists and is not a regular file -- inspect it" >&2
+    exit 1
+  fi
+  if ! sudo test -f "${new}" && { [ -e "${old}" ] || [ -L "${old}" ]; }; then
+    kind="$(stat -c '%F:%U:%h' -- "${old}")"
+    case "${kind}" in
+      "regular file:${APP_USER}:1"|"regular empty file:${APP_USER}:1") ;;
+      *) echo "refusing to migrate ${old}: ${kind} (expected a regular file owned by ${APP_USER}, one link)." >&2
+         echo "Nothing moved, no unit installed. Inspect it (ls -la $(dirname "${old}")), restore a plain file, re-run." >&2
+         exit 1 ;;
+    esac
+  fi
+}
+# adopt_env <old> <new>: succeeds when <new> is in place -- already there, or
+# copied byte for byte from <old> (the first run since the move). Fails when
+# neither exists, for the caller to write a fresh one. <old> is read with
+# ${APP_USER}'s rights, never root's: a link swapped in after check_env must
+# not turn this copy into the very leak it closes.
+adopt_env() {
+  local old="$1" new="$2"
+  check_env "${old}" "${new}"
+  if sudo test -f "${new}"; then
+    ok "${new} already exists — left untouched"
+    return 0
+  fi
+  if [ -e "${old}" ] || [ -L "${old}" ]; then
+    as_app cat -- "${old}" | sudo tee "${STAGE}/adopt" >/dev/null
+    sudo install -m 640 -o root -g "${APP_USER}" "${STAGE}/adopt" "${new}"
+    as_app cat -- "${old}" | sudo cmp -s - "${new}" \
+      || { echo "${old} changed while it was copied -- re-run" >&2; sudo rm -f -- "${new}"; exit 1; }
+    ok "copied ${old} -> ${new}"
+    return 0
+  fi
+  return 1
+}
+# retire_env <old> <new>: once every unit reads <new>, sets <old> aside under
+# a name nothing reads. Not deleted -- it is the rollback -- and left
+# ${APP_USER}'s: it holds nothing ${APP_USER} cannot read in <new> anyway.
+retire_env() {
+  local old="$1" new="$2" retired
+  if [ -L "${old}" ]; then
+    warn "${old} is a symbolic link. Nothing reads it any more; remove it: rm ${old}"
+  elif [ -f "${old}" ]; then
+    if ! as_app cat -- "${old}" | sudo cmp -s - "${new}"; then
+      warn "${old} differs from ${new}, which is the one in use."
+      warn "compare before deleting the old one: diff ${old}.migrated-* ${new}"
+    fi
+    retired="${old}.migrated-$(date -u +%Y%m%dT%H%M%SZ)"
+    as_app mv -- "${old}" "${retired}"
+    as_app chmod 600 -- "${retired}"
+    ok "${old} retired as ${retired} — nothing reads it; delete it once the app is checked"
+  fi
+}
+
+check_env "${OLD_ENV}" "${ENV_FILE}"
+check_env "${OLD_WEB_ENV}" "${WEB_ENV}"
+if ! adopt_env "${OLD_ENV}" "${ENV_FILE}"; then
   if [ -z "${DB_PASS}" ]; then
     # The role survived an earlier run but its password did not reach an env
     # file, so nothing can be using it. Rotate rather than dead-end.
@@ -144,22 +257,111 @@ else
   fi
   {
     echo "# Generated by deploy/provision.sh. Contains a database password —"
-    echo "# never commit this file."
+    echo "# never commit this file. Read by client-manager-api.service"
+    echo "# (EnvironmentFile). root:${APP_USER} 0640: edit with sudoedit ${ENV_FILE}."
     for infra in "${!INFRA_DB[@]}"; do
       echo "${infra}_DB_URL=postgres://${DB_USER}:${DB_PASS}@127.0.0.1:5432/${INFRA_DB[$infra]}"
     done
-  } | sudo tee "${REMOTE_ROOT}/shared/env" >/dev/null
-  sudo chown "${APP_USER}:${APP_USER}" "${REMOTE_ROOT}/shared/env"
-  sudo chmod 600 "${REMOTE_ROOT}/shared/env"
-  ok "wrote shared/env (0600)"
+  } | sudo tee "${STAGE}/env" >/dev/null
+  sudo install -m 640 -o root -g "${APP_USER}" "${STAGE}/env" "${ENV_FILE}"
+  ok "wrote ${ENV_FILE} (root:${APP_USER} 0640)"
 fi
 
+# The dashboard authenticates on its own (src/proxy.ts + a signed session
+# cookie), so these two are what stands in front of the client base. Kept in a
+# separate file from the API's env: the dashboard needs no database password.
+if ! adopt_env "${OLD_WEB_ENV}" "${WEB_ENV}"; then
+  APP_PASS="${APP_PASSWORD:-}"
+  if [ -z "$APP_PASS" ]; then
+    # Nobody knows this one, which is the point: the site comes up locked and
+    # deploy/set-password.sh is what opens it. Better than a default password
+    # that survives because nobody got round to changing it.
+    APP_PASS="$(openssl rand -base64 32)"
+    warn "no APP_PASSWORD given — generated one nobody knows"
+    warn "set your own with: ./deploy/set-password.sh"
+  fi
+
+  HASH="$(printf '%s' "$APP_PASS" | node "${REPO}/web/scripts/hash-password.mjs")"
+  {
+    echo "# Generated by deploy/provision.sh. Secrets — never commit. Read by"
+    echo "# client-manager-web.service (EnvironmentFile). root:${APP_USER} 0640:"
+    echo "# edit with sudoedit ${WEB_ENV}, or the deploy/set-*.sh scripts."
+    echo "SESSION_SECRET=$(openssl rand -base64 48 | tr -d '\n')"
+    echo "APP_PASSWORD_HASH=${HASH}"
+    echo ""
+    echo "# Single sign-on with the Skalable portal (saas.skalable.fr)."
+    echo "#"
+    echo "# PORTAL_AUTH_SECRET must be byte-identical to the portal's"
+    echo "# AUTH_SECRET — a signed session is worth nothing checked against the"
+    echo "# wrong key. Left EMPTY, single sign-on stays off and the dashboard"
+    echo "# behaves exactly as before, gated by its own login."
+    echo "#"
+    echo "# APP_ORIGIN is this site's public origin, used to build the URL the"
+    echo "# portal returns visitors to. Configured rather than read off the"
+    echo "# request: behind nginx the scheme is only a header, and an http://"
+    echo "# return URL is refused by the portal's origin allowlist."
+    echo "#"
+    echo "# PORTAL_TOOL_ID is this dashboard's id in the portal's catalogue."
+    echo "# It is what a per-user grant is checked against, so it has to match"
+    echo "# the id in the portal's lib/tools.ts."
+    echo "PORTAL_AUTH_SECRET="
+    echo "PORTAL_LOGIN_URL=https://saas.skalable.fr/login"
+    echo "PORTAL_TOOL_ID=clients"
+    echo "APP_ORIGIN=https://${DOMAIN}"
+    echo ""
+    echo "# The contact@ mailbox behind the Messagerie screen, read over IMAP"
+    echo "# and sent through SMTP. Left EMPTY, the screen explains what to set"
+    echo "# and everything else works as before. deploy/set-mail.sh fills"
+    echo "# these in without the password touching a shell history."
+    echo "#"
+    echo "# Hosts default to OVH (ssl0.ovh.net, IMAP 993 / SMTP 465). Other"
+    echo "# knobs: MAIL_USER (login, if not the address), MAIL_FROM_NAME,"
+    echo "# MAIL_IMAP_HOST/PORT/TLS, MAIL_SMTP_HOST/PORT/TLS."
+    echo "MAIL_ADDRESS="
+    echo "MAIL_PASSWORD="
+    echo ""
+    echo "# The assistant. A long-lived token from \`claude setup-token\`, so"
+    echo "# the model is billed against the Claude subscription rather than an"
+    echo "# API key. deploy/set-agent-token.sh fills it in without the token"
+    echo "# touching a shell history. Left EMPTY, the Assistant screen says so"
+    echo "# and everything else works as before."
+    echo "#"
+    echo "# Do NOT add ANTHROPIC_API_KEY next to it unless you mean to pay that"
+    echo "# way: the CLI prefers a key over the token whenever one is present."
+    echo "CLAUDE_CODE_OAUTH_TOKEN="
+  } | sudo tee "${STAGE}/web-env" >/dev/null
+  sudo install -m 640 -o root -g "${APP_USER}" "${STAGE}/web-env" "${WEB_ENV}"
+  ok "wrote ${WEB_ENV} (root:${APP_USER} 0640)"
+fi
+# Re-asserted on every run, whoever touched them since.
+sudo chown root:"${APP_USER}" "${ENV_FILE}" "${WEB_ENV}"
+sudo chmod 640 "${ENV_FILE}" "${WEB_ENV}"
+
 step "5/6  systemd units"
-sudo cp "${REPO}/deploy/client-manager-api.service" /etc/systemd/system/
-sudo cp "${REPO}/deploy/client-manager-web.service" /etc/systemd/system/
+for unit in client-manager-api.service client-manager-web.service; do
+  if sudo cmp -s "${STAGE}/${unit}" "/etc/systemd/system/${unit}"; then
+    ok "${unit} unchanged"
+  else
+    sudo install -m 644 -o root -g root "${STAGE}/${unit}" "/etc/systemd/system/${unit}"
+    changed_units="${changed_units:-} ${unit}"
+    ok "${unit} installed"
+  fi
+done
 sudo systemctl daemon-reload
 sudo systemctl enable client-manager-api.service client-manager-web.service >/dev/null 2>&1
-ok "units installed and enabled (not started — there is no release yet)"
+ok "units enabled (started by the first deploy)"
+# A running service keeps its old unit -- and the old env file -- until
+# restarted: restart the ones whose unit changed. A stopped one picks the new
+# unit up on its next start.
+for unit in ${changed_units:-}; do
+  if sudo systemctl is-active --quiet "${unit}"; then
+    sudo systemctl restart "${unit}"
+    ok "restarted ${unit} (unit changed)"
+  fi
+done
+# Both units now read /etc/client-manager: set the old files aside.
+retire_env "${OLD_ENV}" "${ENV_FILE}"
+retire_env "${OLD_WEB_ENV}" "${WEB_ENV}"
 
 # The deploy restarts these two services over SSH without a TTY, so that one
 # action needs to be password-free. Scoped to exactly these two units rather
@@ -172,9 +374,11 @@ ok "units installed and enabled (not started — there is no release yet)"
 # through sudo because /etc/sudoers.d is 0750 root — a plain [ -f ] as
 # ${APP_USER} is always false.
 SUDOERS=/etc/sudoers.d/client-manager
-sudoers_tmp="$(mktemp)"
+# Built in ${STAGE} (root 0700), not a temp file ${APP_USER} could swap between
+# the check and the install.
+sudoers_tmp="${STAGE}/sudoers"
 echo "${APP_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart client-manager-api.service, /usr/bin/systemctl restart client-manager-web.service" \
-  > "$sudoers_tmp"
+  | sudo tee "$sudoers_tmp" >/dev/null
 if ! sudo test -f "$SUDOERS"; then
   sudo visudo -c -q -f "$sudoers_tmp"
   sudo install -m 440 -o root -g root "$sudoers_tmp" "$SUDOERS"
@@ -187,7 +391,6 @@ else
   sudo diff -u "$SUDOERS" "$sudoers_tmp" | sed 's/^/    /' || true
   warn "review it; to take the expected rule, delete the file and re-run this script"
 fi
-rm -f "$sudoers_tmp"
 
 # --- nightly Postgres backup ------------------------------------------------
 #
@@ -295,9 +498,9 @@ fi
 sudo chown root:root "${REMOTE_ENV}" "${APP_ENV}"
 sudo chmod 600 "${REMOTE_ENV}" "${APP_ENV}"
 
-sudo install -m 755 -o root -g root "${REPO}/deploy/backup.sh" /usr/local/sbin/client-manager-backup
-sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.service" /etc/systemd/system/
-sudo install -m 644 -o root -g root "${REPO}/deploy/client-manager-backup.timer" /etc/systemd/system/
+sudo install -m 755 -o root -g root "${STAGE}/backup.sh" /usr/local/sbin/client-manager-backup
+sudo install -m 644 -o root -g root "${STAGE}/client-manager-backup.service" /etc/systemd/system/
+sudo install -m 644 -o root -g root "${STAGE}/client-manager-backup.timer" /etc/systemd/system/
 sudo systemctl daemon-reload
 # Unlike the two services, the timer can start now: Postgres is already up.
 # Restarted as well, so a changed schedule takes effect on a re-run.
@@ -305,76 +508,8 @@ sudo systemctl enable --now client-manager-backup.timer
 sudo systemctl restart client-manager-backup.timer
 ok "backup timer enabled — next run: $(systemctl show -p NextElapseUSecRealtime --value client-manager-backup.timer)"
 
-step "6/6  Dashboard secrets and nginx"
+step "6/6  Assistant and nginx"
 
-# The dashboard authenticates on its own (src/proxy.ts + a signed session
-# cookie), so these two are what stands in front of the client base. Kept in a
-# separate file from the API's env: the dashboard needs no database password.
-WEB_ENV="${REMOTE_ROOT}/shared/web-env"
-if [ -f "$WEB_ENV" ]; then
-  ok "web-env already exists — left untouched"
-else
-  APP_PASS="${APP_PASSWORD:-}"
-  if [ -z "$APP_PASS" ]; then
-    # Nobody knows this one, which is the point: the site comes up locked and
-    # deploy/set-password.sh is what opens it. Better than a default password
-    # that survives because nobody got round to changing it.
-    APP_PASS="$(openssl rand -base64 32)"
-    warn "no APP_PASSWORD given — generated one nobody knows"
-    warn "set your own with: ./deploy/set-password.sh"
-  fi
-
-  HASH="$(printf '%s' "$APP_PASS" | node "${REPO}/web/scripts/hash-password.mjs")"
-  {
-    echo "# Generated by deploy/provision.sh. Secrets — never commit."
-    echo "SESSION_SECRET=$(openssl rand -base64 48 | tr -d '\n')"
-    echo "APP_PASSWORD_HASH=${HASH}"
-    echo ""
-    echo "# Single sign-on with the Skalable portal (saas.skalable.fr)."
-    echo "#"
-    echo "# PORTAL_AUTH_SECRET must be byte-identical to the portal's"
-    echo "# AUTH_SECRET — a signed session is worth nothing checked against the"
-    echo "# wrong key. Left EMPTY, single sign-on stays off and the dashboard"
-    echo "# behaves exactly as before, gated by its own login."
-    echo "#"
-    echo "# APP_ORIGIN is this site's public origin, used to build the URL the"
-    echo "# portal returns visitors to. Configured rather than read off the"
-    echo "# request: behind nginx the scheme is only a header, and an http://"
-    echo "# return URL is refused by the portal's origin allowlist."
-    echo "#"
-    echo "# PORTAL_TOOL_ID is this dashboard's id in the portal's catalogue."
-    echo "# It is what a per-user grant is checked against, so it has to match"
-    echo "# the id in the portal's lib/tools.ts."
-    echo "PORTAL_AUTH_SECRET="
-    echo "PORTAL_LOGIN_URL=https://saas.skalable.fr/login"
-    echo "PORTAL_TOOL_ID=clients"
-    echo "APP_ORIGIN=https://${DOMAIN}"
-    echo ""
-    echo "# The contact@ mailbox behind the Messagerie screen, read over IMAP"
-    echo "# and sent through SMTP. Left EMPTY, the screen explains what to set"
-    echo "# and everything else works as before. deploy/set-mail.sh fills"
-    echo "# these in without the password touching a shell history."
-    echo "#"
-    echo "# Hosts default to OVH (ssl0.ovh.net, IMAP 993 / SMTP 465). Other"
-    echo "# knobs: MAIL_USER (login, if not the address), MAIL_FROM_NAME,"
-    echo "# MAIL_IMAP_HOST/PORT/TLS, MAIL_SMTP_HOST/PORT/TLS."
-    echo "MAIL_ADDRESS="
-    echo "MAIL_PASSWORD="
-    echo ""
-    echo "# The assistant. A long-lived token from \`claude setup-token\`, so"
-    echo "# the model is billed against the Claude subscription rather than an"
-    echo "# API key. deploy/set-agent-token.sh fills it in without the token"
-    echo "# touching a shell history. Left EMPTY, the Assistant screen says so"
-    echo "# and everything else works as before."
-    echo "#"
-    echo "# Do NOT add ANTHROPIC_API_KEY next to it unless you mean to pay that"
-    echo "# way: the CLI prefers a key over the token whenever one is present."
-    echo "CLAUDE_CODE_OAUTH_TOKEN="
-  } | sudo tee "$WEB_ENV" >/dev/null
-  sudo chown "${APP_USER}:${APP_USER}" "$WEB_ENV"
-  sudo chmod 600 "$WEB_ENV"
-  ok "wrote web-env (0600)"
-fi
 
 # --- the assistant ----------------------------------------------------------
 #
@@ -407,7 +542,7 @@ if [ -f /etc/nginx/.htpasswd-client-manager ]; then
   ok "removed the obsolete basic-auth file"
 fi
 
-sudo sed "s/clients\.skalable\.fr/${DOMAIN}/g" "${REPO}/deploy/nginx.conf" \
+sudo sed "s/clients\.skalable\.fr/${DOMAIN}/g" "${STAGE}/nginx.conf" \
   | sudo tee /etc/nginx/sites-available/client-manager >/dev/null
 
 if [ ! -L /etc/nginx/sites-enabled/client-manager ]; then

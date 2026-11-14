@@ -43,8 +43,10 @@ Environment=CLAUDE_CLI_PATH=/usr/local/bin/claude
 
 # SESSION_SECRET, APP_PASSWORD_HASH, the MAIL_* pair and the assistant's
 # CLAUDE_CODE_OAUTH_TOKEN. Deliberately a different file from the API's: the
-# dashboard has no business holding database credentials.
-EnvironmentFile=/srv/client-manager/shared/web-env
+# dashboard has no business holding database credentials. root:ubuntu 0640
+# under /etc, not /srv: systemd reads it as root, so it must sit where ubuntu
+# cannot swap it for a link. Written by provision.sh and deploy/set-*.sh.
+EnvironmentFile=/etc/client-manager/web-env
 
 ExecStart=/usr/bin/node server.js
 

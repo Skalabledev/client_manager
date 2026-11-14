@@ -32,7 +32,7 @@ mailbox (section 8).**
 
 ```bash
 ssh ubuntu@51.68.220.148
-cd ~/client_manager && ./deploy/set-password.sh
+cd ~/client_manager-git && ./deploy/set-password.sh
 ```
 
 The current password is a random string nobody knows — deliberately, so it
@@ -110,17 +110,22 @@ ssh-keyscan -t ed25519 51.68.220.148   # -> DEPLOY_KNOWN_HOSTS
 ### b. On the server
 
 ```bash
-git clone git@github.com:Skalabledev/client_manager.git ~/client_manager
-cd ~/client_manager
+git clone git@github.com:Skalabledev/client_manager.git ~/client_manager-git
+cd ~/client_manager-git
 ./deploy/provision.sh
 ```
 
+The clone on the VPS is `~/client_manager-git` (as of 14 Nov 2026); the
+commands in this file use that name. Use yours if it differs.
+
 It installs Postgres, creates the eight databases from `dev-setup/schema.sql`,
-seeds the pipeline stages, writes `/srv/client-manager/shared/env` with a
-generated database password, installs both systemd units and the nightly
+seeds the pipeline stages, writes `/etc/client-manager/env` with a
+generated database password and `/etc/client-manager/web-env` with the
+dashboard's secrets (section 2d), installs both systemd units and the nightly
 backup (section 7), adds a narrowly scoped sudoers rule for the two
-`systemctl restart` calls the deploy makes, and prompts for the basic-auth
-username and password.
+`systemctl restart` calls the deploy makes. (There is no basic-auth prompt
+any more: the dashboard has its own login, section 3; set its password with
+`./deploy/set-password.sh`.)
 
 **The deploy never installs systemd units or scripts** — it only swaps the
 release and restarts the two services. A change to any file under `deploy/`
@@ -157,6 +162,93 @@ Using a different subdomain: `DOMAIN=crm.skalable.fr ./deploy/provision.sh`.
 
 Push to `main`, or run the **Deploy** workflow manually from the Actions tab.
 
+### d. The settings files
+
+| File | Read by | |
+|---|---|---|
+| `/etc/client-manager/env` | `client-manager-api.service` | the eight `<INFRA>_DB_URL` (database password) |
+| `/etc/client-manager/web-env` | `client-manager-web.service` | `SESSION_SECRET`, `APP_PASSWORD_HASH`, portal, `MAIL_*`, `CLAUDE_CODE_OAUTH_TOKEN` |
+
+Both systemd `EnvironmentFile` syntax, `root:ubuntu 0640`, in
+`/etc/client-manager` (`root:root 0755`, next to the root-only `backup-env`):
+`ubuntu` reads them, nobody but root writes them. `provision.sh` re-imposes
+both on every run and refuses a link there. Change them with
+`./deploy/set-password.sh`, `set-mail.sh` or `set-agent-token.sh` (which write
+`web-env` through `sudo` and keep its owner and mode), or with
+
+```bash
+sudoedit /etc/client-manager/web-env     # or env; ubuntu's password, written in place
+sudo systemctl restart client-manager-web.service   # client-manager-api.service for env
+```
+
+Why not `/srv/client-manager/shared/`, where they used to be: systemd reads
+an `EnvironmentFile` **as root**, before it drops to `User=ubuntu`. In a
+directory `ubuntu` owns, `ubuntu` (any shell as it, the CI deploy key) could
+swap either file for a link to any root-only `KEY=value` or INI file -- the
+off-box backup credentials in `/etc/skalable/` -- restart the service, and
+read the values back from `/proc/<pid>/environ`. In `/etc/client-manager` it
+cannot choose what systemd reads.
+
+**Moving an existing box over.** In this order:
+
+1. **Merge to `main` first, let the deploy run.** The new `remote-deploy.sh`
+   only checks that the API's settings exist, in `/etc/client-manager/env` or
+   the old `shared/env`; the `set-*.sh` scripts write
+   `/etc/client-manager/web-env` when it exists and otherwise, with a note,
+   the old `shared/web-env` (as `ubuntu`, without sudo). Everything keeps
+   working on the box as it is.
+2. **Then pull and re-run `provision.sh`** (section 2b). This repository's
+   `provision.sh` does **not** compare the checkout with `origin/main` (it
+   only refuses uncommitted changes): compare by hand first -- `git -C
+   ~/client_manager-git rev-parse HEAD` on the box against `git ls-remote
+   git@github.com:Skalabledev/client_manager.git refs/heads/main` run on
+   your own machine (section 7, "Who can read the dumps"). Not while a deploy
+   runs. **Communication's `provision.sh` must have been re-run with its own
+   move to `/etc` first**: these files are group `ubuntu`, and only that
+   version of `communication-backup.service` hides `/etc/client-manager` from
+   `comm-backup`, which runs with the `ubuntu` group. On its first run since
+   the change it:
+   - refuses, and moves nothing, if either `shared/env` or `shared/web-env`
+     is a link, a hard link or anything but a plain file owned by `ubuntu`
+     (both are checked before either is copied);
+   - copies each byte for byte into `/etc/client-manager/` (read with
+     `ubuntu`'s rights, written by root, `root:ubuntu 0640`) and checks the
+     copy;
+   - installs both units, now reading `/etc/client-manager/`, reloads
+     systemd and restarts each service that runs and whose unit changed;
+   - renames the old files to `shared/env.migrated-<UTC>` and
+     `shared/web-env.migrated-<UTC>`, `ubuntu` 0600: nothing reads them, they
+     are the rollback. They stay `ubuntu`'s, where they were: they hold
+     nothing `ubuntu` cannot read in `/etc/client-manager/` anyway, and
+     putting them back needs no root.
+
+   Re-runs change nothing. A link later planted at an old path is only
+   reported: nothing reads it.
+3. **Check**, then delete the old copies:
+
+```bash
+cd ~/client_manager-git && git pull --ff-only && ./deploy/provision.sh
+sudo stat -c '%U:%G %a %n' /etc/client-manager /etc/client-manager/env /etc/client-manager/web-env
+                      # root:root 755, then root:ubuntu 640 twice
+grep -h '^EnvironmentFile=' /etc/systemd/system/client-manager-{api,web}.service   # /etc/client-manager/env, web-env
+curl -s -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:3010/pipeline-stages?limit=1&offset=0'   # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3011/login                                # 200
+ls -l /srv/client-manager/shared/            # env.migrated-<UTC>, web-env.migrated-<UTC>, no env / web-env
+rm /srv/client-manager/shared/*.migrated-*   # once satisfied
+```
+
+Rollback (before deleting the `.migrated-` copies): put the files back, and
+the previous units -- from the previous commit, or by hand:
+
+```bash
+cd /srv/client-manager/shared
+mv env.migrated-<UTC> env && mv web-env.migrated-<UTC> web-env && chmod 600 env web-env
+sudo sed -i 's|^EnvironmentFile=/etc/client-manager/env$|EnvironmentFile=/srv/client-manager/shared/env|' /etc/systemd/system/client-manager-api.service
+sudo sed -i 's|^EnvironmentFile=/etc/client-manager/web-env$|EnvironmentFile=/srv/client-manager/shared/web-env|' /etc/systemd/system/client-manager-web.service
+sudo systemctl daemon-reload && sudo systemctl restart client-manager-api.service client-manager-web.service
+sudo rm /etc/client-manager/env /etc/client-manager/web-env   # or the new set-*.sh keep writing them, not the restored files
+```
+
 ## 3. Access control
 
 Authentication lives in the app: `web/src/proxy.ts` gates every route before
@@ -179,7 +271,7 @@ Mechanics:
 | Password | scrypt, in `APP_PASSWORD_HASH`, compared in constant time |
 | Session | HMAC-signed cookie, httpOnly, `sameSite=lax`, `secure`, 30 days |
 | Brute force | 10 attempts per IP per 15 minutes, plus a 400ms pad on failure |
-| Secrets | `/srv/client-manager/shared/web-env`, mode 0600 |
+| Secrets | `/etc/client-manager/web-env`, root:ubuntu 0640 (section 2d) |
 
 Rotating `SESSION_SECRET` invalidates every outstanding session at once.
 
@@ -337,37 +429,43 @@ allows is the whole protection (Communication's `provision.sh` also removes
 password-free path to root through those rules is closed. If the list still
 shows the `install` lines, the old rules are still there and the paragraph
 above still applies. The `status` rules of `saas-web` and `skalable-web` are
-not used by their deploys either and are to be removed later, in their own
-repositories (`systemctl status` runs a pager as root).
+not used by their deploys either (`systemctl status` runs a pager as root):
+the portal's `provision.sh` drops its own, leaving `restart saas-web` alone,
+once re-run with that change; `skalable-web`'s is removed by hand, from the
+vitrine's side.
 
 Also checked on the box, read-only, on 13 Nov 2026: `id ubuntu` lists the
 groups `ubuntu` and `sudo` only (no `lxd`, `docker` or `disk`); systemd 259;
 `skalable-web` runs as `User=ubuntu`; nothing in `/etc/systemd/system` is
 owned by `ubuntu` or world-writable, and no link there points into `/srv`.
 
-**Root files `ubuntu` can still read, whatever the sudo rules.** The API's
-`EnvironmentFile` is `/srv/client-manager/shared/env` and the dashboard's
-`shared/web-env`, under a directory `ubuntu` owns (Communication's and the
-portal's are the same), and systemd reads them **as root** before dropping to
-`User=ubuntu`. So `ubuntu` — any shell as it, this repository's CI key
-included — can replace one with a link to a root-only file in `KEY=value` or
-INI form, restart the service (or kill it and let it restart), and read the
-values from the process's `/proc/<pid>/environ`. That reaches
-`/etc/skalable/backup-remote.env` and `/etc/skalable/backup-remote/rclone.conf`
-— the **off-box backup credentials** of both apps — and any other root file
-of that shape. As long as the apps' env files live in directories `ubuntu`
-controls, count those credentials as readable by `ubuntu`. Moving them to
-`/etc/<app>/` (root 0600) is a separate task across the three apps. Until
-then, give the destination credentials that can only add — write-only or
-append-only, no delete, no overwrite ("One credential, both apps" below) —
-so a key read this way cannot erase or rewrite the copies already there.
+**Root files `ubuntu` could read through systemd -- closed by the move to
+`/etc`.** systemd reads every `EnvironmentFile` **as root**, before dropping
+to `User=ubuntu`. While the API's was `/srv/client-manager/shared/env` and
+the dashboard's `shared/web-env`, under a directory `ubuntu` owns, `ubuntu` --
+any shell as it, this repository's CI key included -- could replace one with
+a link to a root-only file in `KEY=value` or INI form, restart the service
+(or kill it and let it restart), and read the values from the process's
+`/proc/<pid>/environ`: `/etc/skalable/backup-remote.env` and
+`/etc/skalable/backup-remote/rclone.conf` -- the **off-box backup
+credentials** of both apps -- and any other root file of that shape. The
+units now read `/etc/client-manager/env` and `web-env`, root:ubuntu 0640 in a
+root-owned directory (section 2d): `ubuntu` reads them but cannot replace
+them, so it no longer chooses what systemd reads. Until `provision.sh` has
+been re-run after this change, the old units are still in place and the hole
+is open; Communication and the portal get the same move in their own
+repositories, and until each is provisioned the hole stays open through
+their units. Give the destination credentials that can only add either way
+-- write-only or append-only, no delete, no overwrite ("One credential, both
+apps" below) -- so a key read some other way cannot erase or rewrite the
+copies already there.
 
 Even then, `ubuntu` stays one step from root through its admin:
 
 - it can plant something in its own `~/.bashrc`, `~/.profile`, `PATH` or
   aliases that the next `sudo` the admin types runs as root (a fake `sudo`
   earlier in `PATH` captures the password too);
-- it can change `~/client_manager`, which `provision.sh` runs from as root.
+- it can change `~/client_manager-git`, which `provision.sh` runs from as root.
   `provision.sh` refuses uncommitted changes and prints the commit it
   installs, but a commit made on the box passes that check. Before running
   it, compare that commit with the one GitHub has — read GitHub's from your
@@ -375,7 +473,7 @@ Even then, `ubuntu` stays one step from root through its admin:
 
 ```bash
 # on the server
-git -C ~/client_manager rev-parse HEAD
+git -C ~/client_manager-git rev-parse HEAD
 # on your machine: must print the same sha
 git ls-remote git@github.com:Skalabledev/client_manager.git refs/heads/main
 ```
@@ -405,7 +503,7 @@ Nothing alerts you yet — see "Follow-ups" below.
 
 Why `postgres`: `pg_dumpall` needs a superuser to read the role password
 hashes — without them a restore leaves `client_manager` unable to log in with
-the password in `shared/env`. `postgres` gets in by peer authentication over
+the password in `/etc/client-manager/env`. `postgres` gets in by peer authentication over
 the local socket, so no database password is stored for the backup, and
 nothing runs as root. The unit is sandboxed: no capabilities, a system-call
 allow-list, `ProtectSystem=strict` with `/var/backups/client-manager` its only
@@ -619,7 +717,7 @@ sudoedit /etc/skalable/backup-remote.env
 #   BACKUP_AGE_RECIPIENT=age1...
 #   BACKUP_TOOL=rclone
 #   RCLONE_CONFIG=/etc/skalable/backup-remote/rclone.conf
-cd ~/client_manager && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
+cd ~/client_manager-git && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
 sudo systemctl start client-manager-backup.service && journalctl -u client-manager-backup.service -n 20 --no-pager
 ```
 
@@ -639,7 +737,7 @@ sudoedit /etc/skalable/backup-remote.env
 #   BACKUP_AGE_RECIPIENT=age1...
 #   BACKUP_TOOL=rsync
 #   BACKUP_SSH=ssh -i /etc/skalable/backup-remote/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/skalable/backup-remote/known_hosts
-cd ~/client_manager && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
+cd ~/client_manager-git && ./deploy/provision.sh     # re-asserts root:skalable-backup 0640 on the new files
 sudo systemctl start client-manager-backup.service && journalctl -u client-manager-backup.service -n 20 --no-pager
 ```
 
@@ -666,8 +764,10 @@ place of step 0's copy:
   `provision.sh`, which closes the `ubuntu` → root path through
   `/srv/communication/units`, and check `sudo -l -U ubuntu` against the list
   in "Who can read the dumps". Later: drop the unused `status` rules of
-  `saas-web` and `skalable-web`; move every app's `EnvironmentFile` out of
-  `ubuntu`'s reach (`/etc/<app>/`, root 0600); then a deploy user per app
+  `saas-web` (done in its repository) and `skalable-web`; move every app's
+  `EnvironmentFile` out of `ubuntu`'s reach (`/etc/<app>/`, done here in
+  section 2d, and in Communication's and the portal's repositories:
+  re-run each `provision.sh`); then a deploy user per app
   for the CI keys, separate from the admin account `ubuntu`.
 - Alerting: a failed run is only visible in `systemctl --failed` and the
   journal. An `OnFailure=` unit that notifies somewhere is the next step, once
@@ -684,11 +784,11 @@ byte).
 
 ```bash
 ssh ubuntu@51.68.220.148
-cd ~/client_manager && ./deploy/set-mail.sh
+cd ~/client_manager-git && ./deploy/set-mail.sh
 ```
 
 It prompts for the password (so it never enters a shell history), writes
-`MAIL_ADDRESS` and `MAIL_PASSWORD` into `/srv/client-manager/shared/web-env`,
+`MAIL_ADDRESS` and `MAIL_PASSWORD` into `/etc/client-manager/web-env`,
 and restarts the dashboard. Open `/messagerie` afterwards: it either shows the
 inbox or says exactly what the server refused.
 
@@ -771,11 +871,11 @@ resume.
 ```bash
 claude setup-token          # on your laptop — needs a browser
 ssh ubuntu@51.68.220.148
-cd ~/client_manager && ./deploy/set-agent-token.sh
+cd ~/client_manager-git && ./deploy/set-agent-token.sh
 ```
 
 It prompts for the token (so it never enters a shell history), writes
-`CLAUDE_CODE_OAUTH_TOKEN` into `/srv/client-manager/shared/web-env`, and
+`CLAUDE_CODE_OAUTH_TOKEN` into `/etc/client-manager/web-env`, and
 restarts the dashboard. Until it is set, `/assistant` answers « Assistant non
 configuré » and the rest of the dashboard is unaffected.
 

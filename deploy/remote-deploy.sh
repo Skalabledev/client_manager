@@ -21,8 +21,11 @@ PREVIOUS="$(readlink -f "${REMOTE_ROOT}/current" 2>/dev/null || true)"
 
 [ -x "${RELEASE}/api/client-manager-api" ] || { echo "no API binary in ${RELEASE}"; exit 1; }
 [ -f "${RELEASE}/web/server.js" ]          || { echo "no server.js in ${RELEASE}"; exit 1; }
-[ -f "${SHARED}/env" ] || {
-  echo "${SHARED}/env is missing — run deploy/provision.sh on this server first"
+# The API's settings: /etc/client-manager/env once provision.sh has moved
+# them there, ${SHARED}/env before that. Read by systemd only; checked here so
+# a box that was never provisioned fails before the swap.
+[ -f /etc/client-manager/env ] || [ -f "${SHARED}/env" ] || {
+  echo "/etc/client-manager/env is missing — run deploy/provision.sh on this server first"
   exit 1
 }
 
